@@ -43,6 +43,8 @@ class AiAnalysisResult {
   final List<String> contributingFactors;
   final List<String> recommendations;
   final String formattedText;
+  final CategorizedHealthInsights categorizedInsights;
+  final ConfidenceInfo confidence;
 
   const AiAnalysisResult({
     required this.provider,
@@ -52,51 +54,81 @@ class AiAnalysisResult {
     this.contributingFactors = const [],
     this.recommendations = const [],
     required this.formattedText,
+    this.categorizedInsights = const CategorizedHealthInsights(),
+    this.confidence = const ConfidenceInfo(),
   });
+
+  SelfManagementTips? get selfManagement =>
+      categorizedInsights.selfManagement.isEmpty
+          ? null
+          : categorizedInsights.selfManagement;
+
+  SymptomAnalysis? get symptomAnalysis =>
+      categorizedInsights.symptomAnalysis.isEmpty
+          ? null
+          : categorizedInsights.symptomAnalysis;
+
+  String? get summary => categorizedInsights.summary;
 
   factory AiAnalysisResult.fromJson(
     Map<String, dynamic> json, {
     String provider = 'gemini',
     String? model,
   }) {
-    final factors = _parseStringList(json['contributingFactors']);
+    final factors = _parseStringList(
+      json['contributingFactors'] ?? json['contributing_factors'],
+    );
     final recommendations = _parseRecommendations(json['recommendations']);
-    final categorized = CategorizedHealthInsights.fromJson(json, source: provider);
-    final confidence = json['confidence'];
-    final confidenceMap =
-        confidence is Map ? Map<String, dynamic>.from(confidence) : null;
-    final confidenceLevel = confidenceMap?['level']?.toString();
-    final confidenceReason = confidenceMap?['reason']?.toString();
-    final dataGaps = _parseStringList(confidenceMap?['dataGaps']);
+    final categorized = CategorizedHealthInsights.fromJson(
+      json,
+      source: provider,
+    );
+    final confidence = ConfidenceInfo.fromJson(json['confidence']);
+    final rawFormattedText = json['formattedText'] ?? json['formatted_text'];
+
+    final cdriScore = _parseDouble(
+      json['cdriScore'] ?? json['cdri_score'] ?? json['cdri'],
+    );
+    final riskClassification = (json['riskClassification'] ??
+            json['risk_classification'])
+        as String?;
 
     return AiAnalysisResult(
       provider: provider,
       model: model,
-      cdriScore: _parseDouble(json['cdriScore'] ?? json['cdri']),
-      riskClassification: json['riskClassification'] as String?,
+      cdriScore: cdriScore,
+      riskClassification: riskClassification,
       contributingFactors: factors,
       recommendations: recommendations,
-      formattedText: _buildFormattedText(
-        cdriScore: _parseDouble(json['cdriScore'] ?? json['cdri']),
-        riskClassification: json['riskClassification'] as String?,
-        contributingFactors: factors,
-        recommendations: recommendations,
-        summary: json['summary'] as String?,
-        categorizedInsights: categorized,
-        confidenceLevel: confidenceLevel,
-        confidenceReason: confidenceReason,
-        dataGaps: dataGaps,
-      ),
+      categorizedInsights: categorized,
+      confidence: confidence,
+      formattedText: (rawFormattedText is String && rawFormattedText.isNotEmpty)
+          ? rawFormattedText
+          : _buildFormattedText(
+              cdriScore: cdriScore,
+              riskClassification: riskClassification,
+              contributingFactors: factors,
+              recommendations: recommendations,
+              summary: json['summary'] as String?,
+              categorizedInsights: categorized,
+              confidenceLevel: confidence.level,
+              confidenceReason: confidence.reason,
+              dataGaps: confidence.dataGaps ?? const [],
+            ),
     );
   }
 
   factory AiAnalysisResult.fromBackendResponse(Map<String, dynamic> json) {
     final provider = json['provider'] as String? ?? 'backend';
     final recommendationsText = json['recommendations'] as String? ?? '';
+    final categorized = CategorizedHealthInsights.fromJson(json, source: provider);
+    final confidence = ConfidenceInfo.fromJson(json['confidence']);
 
     return AiAnalysisResult(
       provider: provider,
       formattedText: recommendationsText,
+      categorizedInsights: categorized,
+      confidence: confidence,
       recommendations: recommendationsText
           .split('\n')
           .map((line) => line.trim())

@@ -14,13 +14,42 @@ class _SplashscreenState extends ConsumerState<Splashscreen> {
   @override
   void initState() {
     super.initState();
-    Timer(const Duration(seconds: 2), () {
+    _initApp();
+  }
+
+  Future<void> _initApp() async {
+    final startTime = DateTime.now();
+    try {
+      await ref.read(authProvider.notifier).initialized.timeout(
+        const Duration(seconds: 5),
+        onTimeout: () {
+          debugPrint("Splashscreen auth init timed out after 5s");
+        },
+      );
+    } catch (e) {
+      debugPrint("Splashscreen init error: $e");
+    }
+
+    final elapsedMs = DateTime.now().difference(startTime).inMilliseconds;
+    final remainingMs = 1500 - elapsedMs;
+    if (remainingMs > 0) {
+      await Future.delayed(Duration(milliseconds: remainingMs));
+    }
+
+    if (!mounted) return;
+
+    try {
       final isAuthenticated = ref.read(authProvider.notifier).isAuthenticated;
       Navigator.pushReplacementNamed(
         context,
         isAuthenticated ? '/Dashboard' : '/Login',
       );
-    });
+    } catch (e) {
+      debugPrint("Splashscreen navigation error: $e");
+      if (mounted) {
+        Navigator.pushReplacementNamed(context, '/Login');
+      }
+    }
   }
 
   @override

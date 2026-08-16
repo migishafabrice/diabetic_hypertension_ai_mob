@@ -44,6 +44,7 @@ class _DashboardState extends ConsumerState<Dashboard> {
   double? _medicationAdherenceRate7d;
   int? _activityMinutes7d;
   double? _dietLoggingRate7d;
+  bool _hasNoData = false;
   int _riskScore = 0;
   String _riskLevel = 'Unknown';
   DateTime? _lastRecordedAt;
@@ -164,23 +165,34 @@ class _DashboardState extends ConsumerState<Dashboard> {
         ? 0.0
         : (daysDietLogged7d.length / 7).clamp(0.0, 1.0);
 
-    final riskScore = _computeRiskScore(
-      fastingGlucose:
-          avgGlucose7d ?? (fasting is num ? fasting.toDouble() : null),
-      randomGlucose: random is num ? random.toDouble() : null,
-      hba1c: avgHba1c7d ?? (hba1c is num ? hba1c.toDouble() : null),
-      systolic: avgSystolic7d?.round() ?? systolic,
-      diastolic: avgDiastolic7d?.round() ?? diastolic,
-      bmi: bmi,
-      medicationAdherenceRate7d: medicationAdherenceRate7d,
-      activityMinutes7d: activityMinutes7d,
-      dietLoggingRate7d: dietLoggingRate7d,
-      symptoms: latestSymptoms,
-    );
-    final riskLevel = _riskLevelForScore(riskScore);
+    final bool hasNoData = bpHistory.isEmpty &&
+        sugarHistory.isEmpty &&
+        medicationIntake.isEmpty &&
+        foodIntake.isEmpty &&
+        activity.isEmpty &&
+        measurements.isEmpty &&
+        latestSymptoms.isEmpty;
+
+    final riskScore = hasNoData
+        ? 0
+        : _computeRiskScore(
+            fastingGlucose:
+                avgGlucose7d ?? (fasting is num ? fasting.toDouble() : null),
+            randomGlucose: random is num ? random.toDouble() : null,
+            hba1c: avgHba1c7d ?? (hba1c is num ? hba1c.toDouble() : null),
+            systolic: avgSystolic7d?.round() ?? systolic,
+            diastolic: avgDiastolic7d?.round() ?? diastolic,
+            bmi: bmi,
+            medicationAdherenceRate7d: medicationAdherenceRate7d,
+            activityMinutes7d: activityMinutes7d,
+            dietLoggingRate7d: dietLoggingRate7d,
+            symptoms: latestSymptoms,
+          );
+    final riskLevel = hasNoData ? 'No Data Available' : _riskLevelForScore(riskScore);
 
     if (!mounted) return;
     setState(() {
+      _hasNoData = hasNoData;
       _fastingGlucose = fasting is num ? fasting.toDouble() : null;
       _randomGlucose = random is num ? random.toDouble() : null;
       _hba1c = hba1c is num ? hba1c.toDouble() : null;
@@ -338,6 +350,9 @@ class _DashboardState extends ConsumerState<Dashboard> {
   }
 
   Color _riskColorForLevel(String level) {
+    if (level.toLowerCase().contains('no data')) {
+      return Colors.blueGrey;
+    }
     switch (level.toLowerCase()) {
       case 'low':
         return Colors.green;
@@ -351,6 +366,9 @@ class _DashboardState extends ConsumerState<Dashboard> {
   }
 
   String _riskMessageForLevel(String level) {
+    if (level.toLowerCase().contains('no data')) {
+      return "No health records found in the database. Log your blood sugar, blood pressure, food, or activity to view your risk assessment.";
+    }
     switch (level.toLowerCase()) {
       case 'low':
         return "Great direction. Maintain your routines and keep logging your indicators.";
@@ -363,28 +381,164 @@ class _DashboardState extends ConsumerState<Dashboard> {
     }
   }
 
+  void _showSyncErrorSnackBar(String? errorMessage) {
+    final reason = (errorMessage != null && errorMessage.trim().isNotEmpty)
+        ? errorMessage
+        : "Server unreachable or network error";
+
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        duration: const Duration(days: 365),
+        behavior: SnackBarBehavior.floating,
+        margin: const EdgeInsets.only(bottom: 76, left: 16, right: 16),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        backgroundColor: const Color(0xFFC62828),
+        content: Row(
+          children: [
+            const Icon(Icons.cloud_off, color: Colors.white, size: 22),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    "Sync Failed",
+                    style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 13,
+                      color: Colors.white,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    "Reason: $reason",
+                    style: const TextStyle(fontSize: 11, color: Colors.white70),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            TextButton(
+              style: TextButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                backgroundColor: Colors.white.withOpacity(0.2),
+              ),
+              onPressed: () {
+                ScaffoldMessenger.of(context).hideCurrentSnackBar();
+                _syncData();
+              },
+              child: const Text(
+                "RETRY",
+                style: TextStyle(
+                  color: Colors.yellowAccent,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 12,
+                ),
+              ),
+            ),
+            const SizedBox(width: 4),
+            IconButton(
+              constraints: const BoxConstraints(),
+              padding: const EdgeInsets.all(4),
+              icon: const Icon(Icons.close, color: Colors.white70, size: 18),
+              onPressed: () {
+                ScaffoldMessenger.of(context).hideCurrentSnackBar();
+              },
+              tooltip: "Close",
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _syncData() async {
     final user = ref.read(authProvider);
-    if (user == null) return;
+    if (user == null || user.id == null) return;
 
-    await ref.read(syncProvider.notifier).syncNow(user.id ?? 1);
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        behavior: SnackBarBehavior.floating,
+        margin: const EdgeInsets.only(bottom: 76, left: 16, right: 16),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        backgroundColor: const Color(0xFF2E7D32),
+        duration: const Duration(seconds: 2),
+        content: Row(
+          children: const [
+            SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(
+                color: Colors.yellowAccent,
+                strokeWidth: 2,
+              ),
+            ),
+            SizedBox(width: 10),
+            Text(
+              "Syncing local health data in background...",
+              style: TextStyle(fontSize: 12, color: Colors.white),
+            ),
+          ],
+        ),
+      ),
+    );
 
-    final syncState = ref.read(syncProvider);
-    if (mounted) {
+    await ref.read(syncProvider.notifier).syncNow(user.id!);
+
+    if (!mounted) return;
+
+    final currentSync = ref.read(syncProvider);
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+
+    if (currentSync.status == SyncStatus.error) {
+      _showSyncErrorSnackBar(currentSync.errorMessage);
+    } else if (currentSync.status == SyncStatus.success) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(
-            syncState.status == SyncStatus.success
-                ? "Sync completed!"
-                : syncState.status == SyncStatus.error
-                ? "Sync failed: ${syncState.errorMessage}"
-                : "Syncing...",
+          behavior: SnackBarBehavior.floating,
+          margin: const EdgeInsets.only(bottom: 76, left: 16, right: 16),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          backgroundColor: const Color(0xFF1B5E20),
+          duration: const Duration(seconds: 5),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: const [
+                  Icon(Icons.cloud_done, color: Colors.white, size: 20),
+                  SizedBox(width: 8),
+                  Text(
+                    "Cloud Backup & Sync Complete",
+                    style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 13,
+                      color: Colors.white,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              const Text(
+                "All your local vitals are securely backed up. Next Steps: View your refreshed 'AI Recommendations' or 'Health Analysis' for updated insights!",
+                style: TextStyle(fontSize: 11, color: Colors.white),
+              ),
+            ],
           ),
-          backgroundColor: syncState.status == SyncStatus.success
-              ? Colors.green
-              : syncState.status == SyncStatus.error
-              ? Colors.red
-              : Colors.blue,
+          action: SnackBarAction(
+            label: "VIEW AI",
+            textColor: Colors.yellowAccent,
+            onPressed: () {
+              Navigator.pushNamed(context, '/AIRecommendations');
+            },
+          ),
         ),
       );
     }
@@ -409,6 +563,14 @@ class _DashboardState extends ConsumerState<Dashboard> {
   Widget build(BuildContext context) {
     final user = ref.watch(authProvider);
     final syncState = ref.watch(syncProvider);
+
+    ref.listen<SyncState>(syncProvider, (previous, next) {
+      if (next.status == SyncStatus.error &&
+          previous?.status != SyncStatus.error) {
+        _showSyncErrorSnackBar(next.errorMessage);
+      }
+    });
+
     return Focus(
       autofocus: true,
       onFocusChange: (hasFocus) {
@@ -444,35 +606,69 @@ class _DashboardState extends ConsumerState<Dashboard> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      const Text(
-                        "DiaCare Dashboard",
-                        style: TextStyle(
-                          fontSize: 26,
-                          fontWeight: FontWeight.bold,
-                          color: Colors.white,
+                      const Flexible(
+                        child: Text(
+                          "DiaCare Dashboard",
+                          style: TextStyle(
+                            fontSize: 24,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.white,
+                          ),
                         ),
                       ),
                       Row(
                         children: [
                           const ProfileIcon(),
                           IconButton(
+                            tooltip: syncState.status == SyncStatus.syncing
+                                ? "Syncing in background..."
+                                : syncState.status == SyncStatus.error
+                                    ? "Sync failed: ${syncState.errorMessage ?? 'Offline'}. Tap to retry."
+                                    : syncState.status == SyncStatus.success
+                                        ? "Synced with cloud"
+                                        : "Tap to sync with cloud",
                             icon: syncState.status == SyncStatus.syncing
                                 ? const SizedBox(
-                                    width: 24,
-                                    height: 24,
+                                    width: 20,
+                                    height: 20,
                                     child: CircularProgressIndicator(
-                                      color: Colors.white,
-                                      strokeWidth: 2,
+                                      color: Colors.yellowAccent,
+                                      strokeWidth: 2.5,
                                     ),
                                   )
-                                : const Icon(
-                                    Icons.notifications_none,
-                                    color: Colors.white,
-                                  ),
-                            onPressed: () {},
+                                : syncState.status == SyncStatus.error
+                                    ? const Icon(
+                                        Icons.cloud_off,
+                                        color: Colors.redAccent,
+                                        size: 22,
+                                      )
+                                    : syncState.status == SyncStatus.success
+                                        ? Container(
+                                            padding: const EdgeInsets.all(3),
+                                            decoration: const BoxDecoration(
+                                              color: Colors.white,
+                                              shape: BoxShape.circle,
+                                            ),
+                                            child: const Icon(
+                                              Icons.cloud_done,
+                                              color: Color(0xFF1B5E20),
+                                              size: 18,
+                                            ),
+                                          )
+                                        : const Icon(
+                                            Icons.cloud_sync,
+                                            color: Colors.white,
+                                            size: 22,
+                                          ),
+                            onPressed: () {
+                              _syncData();
+                            },
                           ),
                           IconButton(
-                            icon: const Icon(Icons.logout, color: Colors.white),
+                            icon: const Icon(
+                              Icons.logout,
+                              color: Colors.white,
+                            ),
                             onPressed: () async {
                               await ref.read(authProvider.notifier).logout();
                               if (mounted) {
@@ -504,13 +700,17 @@ class _DashboardState extends ConsumerState<Dashboard> {
                     _buildRiskSection(),
                     const SizedBox(height: 16),
                     _buildQuickActions(),
-                    const SizedBox(height: 20),
+                    const SizedBox(height: 24),
+                    _buildSectionHeader('Vital Health Indicators', 'Latest Readings', Icons.favorite),
+                    const SizedBox(height: 12),
                     _buildHealthGrid(),
-                    const SizedBox(height: 16),
+                    const SizedBox(height: 24),
+                    _buildSectionHeader('Adherence & Compliance', '7-Day Summary', Icons.fact_check),
+                    const SizedBox(height: 12),
                     _buildMetricsGrid(),
                     const SizedBox(height: 24),
                     _buildWeeklyProgress(),
-                    const SizedBox(height: 16),
+                    const SizedBox(height: 24),
                     _buildDailySummary(),
                     const SizedBox(height: 24),
                     _buildCDRIComponents(),
@@ -522,6 +722,42 @@ class _DashboardState extends ConsumerState<Dashboard> {
           ],
         ),
       ),
+    );
+  }
+
+  Widget _buildSectionHeader(String title, String subtitle, IconData icon) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(6),
+              decoration: BoxDecoration(
+                color: const Color(0xFF4CAF50).withOpacity(0.12),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Icon(icon, size: 18, color: const Color(0xFF2E7D32)),
+            ),
+            const SizedBox(width: 8),
+            Text(
+              title,
+              style: const TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.bold,
+                color: Colors.black87,
+              ),
+            ),
+            const Spacer(),
+            Text(
+              subtitle,
+              style: TextStyle(fontSize: 12, color: Colors.grey[600]),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        Divider(color: Colors.grey[300], height: 1, thickness: 1),
+      ],
     );
   }
 
@@ -748,7 +984,8 @@ class _DashboardState extends ConsumerState<Dashboard> {
     return GridView.count(
       shrinkWrap: true,
       physics: const NeverScrollableScrollPhysics(),
-      crossAxisCount: 3,
+      crossAxisCount: 2,
+      childAspectRatio: 1.35,
       crossAxisSpacing: 12,
       mainAxisSpacing: 12,
       children: [
@@ -867,7 +1104,8 @@ class _DashboardState extends ConsumerState<Dashboard> {
     return GridView.count(
       shrinkWrap: true,
       physics: const NeverScrollableScrollPhysics(),
-      crossAxisCount: 3,
+      crossAxisCount: 2,
+      childAspectRatio: 1.35,
       crossAxisSpacing: 12,
       mainAxisSpacing: 12,
       children: [
@@ -993,109 +1231,196 @@ class _DashboardState extends ConsumerState<Dashboard> {
 
   Widget _buildCDRIComponents() {
     final riskColor = _riskColorForLevel(_riskLevel);
+
+    // 1. Glucose Control
     final glucose = _avgGlucose7d ?? _fastingGlucose ?? _randomGlucose;
-    final glucosePercent = glucose == null
-        ? 0.5
-        : glucose < 70
-        ? 0.4
-        : glucose <= 140
-        ? 0.85
-        : glucose <= 180
-        ? 0.65
-        : 0.45;
+    final double glucosePercent;
+    final Color glucoseColor;
+    final String glucoseValue;
+
+    if (glucose == null) {
+      glucosePercent = 0.0;
+      glucoseColor = Colors.grey;
+      glucoseValue = 'No logs';
+    } else if (glucose < 70) {
+      glucosePercent = 0.4;
+      glucoseColor = Colors.red;
+      glucoseValue = '${glucose.round()} mg/dL (Low)';
+    } else if (glucose <= 140) {
+      glucosePercent = 0.9;
+      glucoseColor = Colors.green;
+      glucoseValue = '${glucose.round()} mg/dL';
+    } else if (glucose <= 180) {
+      glucosePercent = 0.65;
+      glucoseColor = Colors.orange;
+      glucoseValue = '${glucose.round()} mg/dL';
+    } else {
+      glucosePercent = 0.35;
+      glucoseColor = Colors.red;
+      glucoseValue = '${glucose.round()} mg/dL (High)';
+    }
+
+    // 2. Blood Pressure
     final sys = _avgSystolic7d?.round() ?? _systolic;
     final dia = _avgDiastolic7d?.round() ?? _diastolic;
-    final bpPercent = (sys == null || dia == null)
-        ? 0.5
-        : (sys >= 160 || dia >= 100)
-        ? 0.4
-        : (sys >= 140 || dia >= 90)
-        ? 0.55
-        : (sys >= 130 || dia >= 80)
-        ? 0.7
-        : 0.9;
-    final bmiPercent = _bmi == null
-        ? 0.5
-        : _bmi! < 25
-        ? 0.9
-        : _bmi! < 30
-        ? 0.7
-        : 0.5;
+    final double bpPercent;
+    final Color bpColor;
+    final String bpValue;
+
+    if (sys == null || dia == null) {
+      bpPercent = 0.0;
+      bpColor = Colors.grey;
+      bpValue = 'No logs';
+    } else if (sys >= 140 || dia >= 90) {
+      bpPercent = 0.4;
+      bpColor = Colors.red;
+      bpValue = '$sys/$dia mmHg (High)';
+    } else if (sys >= 130 || dia >= 80) {
+      bpPercent = 0.65;
+      bpColor = Colors.orange;
+      bpValue = '$sys/$dia mmHg';
+    } else {
+      bpPercent = 0.9;
+      bpColor = Colors.green;
+      bpValue = '$sys/$dia mmHg';
+    }
+
+    // 3. BMI
+    final double bmiPercent;
+    final Color bmiColor;
+    final String bmiValue;
+
+    if (_bmi == null) {
+      bmiPercent = 0.0;
+      bmiColor = Colors.grey;
+      bmiValue = 'No logs';
+    } else if (_bmi! < 25) {
+      bmiPercent = 0.9;
+      bmiColor = Colors.green;
+      bmiValue = '${_bmi!.toStringAsFixed(1)} (Healthy)';
+    } else if (_bmi! < 30) {
+      bmiPercent = 0.65;
+      bmiColor = Colors.orange;
+      bmiValue = '${_bmi!.toStringAsFixed(1)} (Overweight)';
+    } else {
+      bmiPercent = 0.35;
+      bmiColor = Colors.red;
+      bmiValue = '${_bmi!.toStringAsFixed(1)} (Obese)';
+    }
+
+    // 4. Medication Adherence
     final medicationRate = _medicationAdherenceRate7d;
-    final medicationPercent = medicationRate == null
-        ? 0.5
-        : (medicationRate >= 0.85
-              ? 0.9
-              : medicationRate >= 0.6
-                  ? 0.7
-                  : 0.45);
-    final activityMinutes7d = _activityMinutes7d;
-    final activityPercent = activityMinutes7d == null
-        ? 0.5
-        : (activityMinutes7d >= 150
-              ? 0.85
-              : activityMinutes7d >= 60
-                  ? 0.65
-                  : 0.45);
+    final double medicationPercent = medicationRate ?? 0.0;
+    final Color medicationColor = medicationRate == null
+        ? Colors.grey
+        : medicationRate >= 0.85
+            ? Colors.green
+            : medicationRate >= 0.6
+                ? Colors.orange
+                : Colors.red;
+    final String medicationValue = medicationRate == null
+        ? 'No logs'
+        : '${(medicationRate * 100).round()}%';
+
+    // 5. Diet Compliance
     final dietRate = _dietLoggingRate7d;
-    final dietPercent = dietRate == null
-        ? 0.5
-        : (dietRate >= 0.85
-              ? 0.8
-              : dietRate >= 0.6
-                  ? 0.65
-                  : 0.5);
-    final symptomsPercent = _symptoms.isEmpty ? 0.85 : 0.55;
-    final riskFactorsPercent = (100 - _riskScore).clamp(0, 100) / 100;
+    final double dietPercent = dietRate ?? 0.0;
+    final Color dietColor = dietRate == null
+        ? Colors.grey
+        : dietRate >= 0.85
+            ? Colors.green
+            : dietRate >= 0.6
+                ? Colors.orange
+                : Colors.red;
+    final String dietValue = dietRate == null
+        ? 'No logs'
+        : '${(dietRate * 100).round()}%';
+
+    // 6. Physical Activity
+    final activityMinutes7d = _activityMinutes7d;
+    final double activityPercent = activityMinutes7d == null
+        ? 0.0
+        : (activityMinutes7d / 150).clamp(0.0, 1.0);
+    final Color activityColor = activityMinutes7d == null
+        ? Colors.grey
+        : activityMinutes7d >= 150
+            ? Colors.green
+            : activityMinutes7d >= 60
+                ? Colors.orange
+                : Colors.red;
+    final String activityValue = activityMinutes7d == null
+        ? 'No logs'
+        : '$activityMinutes7d min/wk';
+
+    // 7. Symptoms
+    final double symptomsPercent = _symptoms.isEmpty ? 1.0 : 0.4;
+    final Color symptomsColor = _symptoms.isEmpty ? Colors.green : Colors.orange;
+    final String symptomsValue = _symptoms.isEmpty
+        ? 'None reported'
+        : '${_symptoms.length} symptom(s)';
+
+    // 8. Overall Risk Score
+    final double riskFactorsPercent =
+        _hasNoData ? 0.0 : ((100 - _riskScore).clamp(0, 100) / 100);
+    final String riskFactorsValue =
+        _hasNoData ? 'No data' : '${100 - _riskScore}/100';
 
     final components = [
       {
         'icon': Icons.bloodtype,
         'label': 'Glucose Control',
-        'color': Colors.orange,
+        'color': glucoseColor,
         'percent': glucosePercent,
-      },
-      {
-        'icon': Icons.medication_liquid,
-        'label': 'Medication Adherence',
-        'color': Colors.blue,
-        'percent': medicationPercent,
-      },
-      {
-        'icon': Icons.fitness_center,
-        'label': 'Physical Activity',
-        'color': Colors.green,
-        'percent': activityPercent,
-      },
-      {
-        'icon': Icons.health_and_safety,
-        'label': 'Symptoms',
-        'color': Colors.grey,
-        'percent': symptomsPercent,
-      },
-      {
-        'icon': Icons.apple,
-        'label': 'Diet',
-        'color': Colors.green,
-        'percent': dietPercent,
+        'value': glucoseValue,
       },
       {
         'icon': Icons.favorite,
         'label': 'Blood Pressure',
-        'color': Colors.green,
+        'color': bpColor,
         'percent': bpPercent,
+        'value': bpValue,
+      },
+      {
+        'icon': Icons.medication_liquid,
+        'label': 'Medication Adherence',
+        'color': medicationColor,
+        'percent': medicationPercent,
+        'value': medicationValue,
+      },
+      {
+        'icon': Icons.apple,
+        'label': 'Diet Compliance',
+        'color': dietColor,
+        'percent': dietPercent,
+        'value': dietValue,
+      },
+      {
+        'icon': Icons.fitness_center,
+        'label': 'Physical Activity',
+        'color': activityColor,
+        'percent': activityPercent,
+        'value': activityValue,
       },
       {
         'icon': Icons.person,
         'label': 'BMI',
-        'color': Colors.orange,
+        'color': bmiColor,
         'percent': bmiPercent,
+        'value': bmiValue,
+      },
+      {
+        'icon': Icons.health_and_safety,
+        'label': 'Symptoms',
+        'color': symptomsColor,
+        'percent': symptomsPercent,
+        'value': symptomsValue,
       },
       {
         'icon': Icons.warning,
-        'label': 'Overall Risk Factors',
+        'label': 'Overall Risk Score',
         'color': riskColor,
         'percent': riskFactorsPercent,
+        'value': riskFactorsValue,
       },
     ];
 
@@ -1134,7 +1459,7 @@ class _DashboardState extends ConsumerState<Dashboard> {
           const SizedBox(height: 12),
           ...components.expand((component) {
             final percent = (component['percent'] as double).clamp(0.0, 1.0);
-            final value = '${(percent * 100).round()}/100';
+            final value = component['value'] as String;
             return [
               _CDRIComponent(
                 icon: component['icon'] as IconData,
@@ -1199,54 +1524,80 @@ class _HealthMetricCard extends StatelessWidget {
         borderRadius: BorderRadius.circular(16),
         boxShadow: [
           BoxShadow(
-            color: Colors.grey.withOpacity(0.05),
-            blurRadius: 4,
-            offset: const Offset(0, 1),
+            color: Colors.grey.withOpacity(0.06),
+            blurRadius: 6,
+            offset: const Offset(0, 2),
           ),
         ],
       ),
       child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Container(
-            padding: const EdgeInsets.all(8),
-            decoration: BoxDecoration(
-              color: color.withOpacity(0.1),
-              shape: BoxShape.circle,
-            ),
-            child: Icon(icon, color: color, size: 20),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            value,
-            style: TextStyle(
-              fontSize: 18,
-              fontWeight: FontWeight.bold,
-              color: color,
-            ),
-          ),
-          Text(unit, style: const TextStyle(fontSize: 10, color: Colors.grey)),
-          const SizedBox(height: 4),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-            decoration: BoxDecoration(
-              color: trendColor.withOpacity(0.1),
-              borderRadius: BorderRadius.circular(4),
-            ),
-            child: Text(
-              trend,
-              style: TextStyle(
-                fontSize: 9,
-                color: trendColor,
-                fontWeight: FontWeight.w600,
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Container(
+                padding: const EdgeInsets.all(6),
+                decoration: BoxDecoration(
+                  color: color.withOpacity(0.1),
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(icon, color: color, size: 18),
               ),
+              Flexible(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: trendColor.withOpacity(0.1),
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  child: Text(
+                    trend,
+                    style: TextStyle(
+                      fontSize: 10,
+                      color: trendColor,
+                      fontWeight: FontWeight.w600,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.baseline,
+              textBaseline: TextBaseline.alphabetic,
+              children: [
+                Text(
+                  value,
+                  style: TextStyle(
+                    fontSize: 22,
+                    fontWeight: FontWeight.bold,
+                    color: color,
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Text(
+                  unit,
+                  style: const TextStyle(fontSize: 11, color: Colors.grey),
+                ),
+              ],
             ),
           ),
-          const SizedBox(height: 4),
           Text(
             title,
-            style: const TextStyle(fontSize: 10, color: Colors.grey),
-            textAlign: TextAlign.center,
+            style: const TextStyle(
+              fontSize: 11,
+              color: Colors.black54,
+              fontWeight: FontWeight.w500,
+            ),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
           ),
         ],
       ),

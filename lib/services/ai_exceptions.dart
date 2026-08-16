@@ -139,7 +139,9 @@ class AiServiceException implements Exception {
       );
     }
 
-    if (lower.contains('jsonunsupportedobjecterror') ||
+    if (lower.contains('formatexception') ||
+        lower.contains('unexpected end of input') ||
+        lower.contains('jsonunsupportedobjecterror') ||
         lower.contains('encodable object failed') ||
         lower.contains('not json-encodable') ||
         lower.contains('empty response') ||
@@ -148,7 +150,7 @@ class AiServiceException implements Exception {
         type: AiFailureType.invalidResponse,
         message: text,
         userMessage:
-            'The AI request data could not be prepared correctly.\n\nDebug: $errorTypeName — $text',
+            'The Gemini API returned an empty or invalid response. Check that your GEMINI_API_KEY in .env is a valid key starting with AIzaSy...\n\nDebug: $errorTypeName — $text',
         cause: error,
       );
     }

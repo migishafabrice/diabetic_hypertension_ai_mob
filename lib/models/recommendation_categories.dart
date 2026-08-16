@@ -48,7 +48,9 @@ class VitalSignInsight {
   factory VitalSignInsight.fromJson(Map<String, dynamic> json) {
     return VitalSignInsight(
       metric: (json['metric'] ?? 'Vital sign').toString(),
-      valueLabel: (json['valueLabel'] ?? json['value'] ?? '-').toString(),
+      valueLabel:
+          (json['valueLabel'] ?? json['value_label'] ?? json['value'] ?? '-')
+              .toString(),
       status: (json['status'] ?? 'unknown').toString(),
       guidance: (json['guidance'] ?? json['detail'] ?? '').toString(),
     );
@@ -106,7 +108,7 @@ class SymptomInsight {
       symptom: (json['symptom'] ?? json['title'] ?? 'Symptom').toString(),
       status: (json['status'] ?? 'concerning').toString(),
       guidance: (json['guidance'] ?? json['detail'] ?? '').toString(),
-      linkedBehavior: json['linkedBehavior']?.toString(),
+      linkedBehavior: (json['linkedBehavior'] ?? json['linked_behavior'])?.toString(),
     );
   }
 
@@ -134,9 +136,9 @@ class ComplicationInsight {
   factory ComplicationInsight.fromJson(Map<String, dynamic> json) {
     return ComplicationInsight(
       area: (json['area'] ?? 'other').toString(),
-      riskLevel: (json['riskLevel'] ?? 'Moderate').toString(),
+      riskLevel: (json['riskLevel'] ?? json['risk_level'] ?? 'Moderate').toString(),
       insight: (json['insight'] ?? json['detail'] ?? '').toString(),
-      requiresClinicianReview: json['requiresClinicianReview'] != false,
+      requiresClinicianReview: (json['requiresClinicianReview'] ?? json['requires_clinician_review']) != false,
     );
   }
 
@@ -161,7 +163,7 @@ class SelfManagementTips {
     if (json == null) return const SelfManagementTips();
     return SelfManagementTips(
       vitalSigns: CategorizedHealthInsights._mapList(
-        json['vitalSigns'],
+        json['vitalSigns'] ?? json['vital_signs'],
         VitalSignInsight.fromJson,
       ),
       behaviors: CategorizedHealthInsights._mapList(
@@ -196,7 +198,7 @@ class SymptomAnalysis {
         SymptomInsight.fromJson,
       ),
       complicationPredictions: CategorizedHealthInsights._mapList(
-        json['complicationPredictions'] ?? json['predictions'],
+        json['complicationPredictions'] ?? json['complication_predictions'] ?? json['predictions'],
         ComplicationInsight.fromJson,
       ),
     );
@@ -233,12 +235,12 @@ class CategorizedHealthInsights {
     Map<String, dynamic> json, {
     String source = 'gemini',
   }) {
-    final rawSelfManagement = json['selfManagement'];
-    final rawSymptomAnalysis = json['symptomAnalysis'];
+    final rawSelfManagement = json['selfManagement'] ?? json['self_management'];
+    final rawSymptomAnalysis = json['symptomAnalysis'] ?? json['symptom_analysis'];
     return CategorizedHealthInsights(
-      cdriScore: _parseDouble(json['cdriScore'] ?? json['cdri']),
-      riskClassification: json['riskClassification']?.toString(),
-      summary: json['summary']?.toString(),
+      cdriScore: _parseDouble(json['cdriScore'] ?? json['cdri_score'] ?? json['cdri']),
+      riskClassification: (json['riskClassification'] ?? json['risk_classification'])?.toString(),
+      summary: (json['summary'] ?? json['summary_text'])?.toString(),
       selfManagement: SelfManagementTips.fromJson(
         rawSelfManagement is Map
             ? Map<String, dynamic>.from(rawSelfManagement)
@@ -284,4 +286,36 @@ class CategorizedHealthInsights {
     if (value is num) return value.toDouble();
     return double.tryParse(value.toString());
   }
+}
+
+class ConfidenceInfo {
+  final String? level;
+  final String? reason;
+  final List<String>? dataGaps;
+
+  const ConfidenceInfo({
+    this.level,
+    this.reason,
+    this.dataGaps,
+  });
+
+  factory ConfidenceInfo.fromJson(dynamic json) {
+    if (json is! Map) return const ConfidenceInfo();
+    final map = Map<String, dynamic>.from(json);
+    final rawGaps = map['dataGaps'];
+    List<String>? gaps;
+    if (rawGaps is List) {
+      gaps = rawGaps.map((e) => e.toString()).toList();
+    }
+    return ConfidenceInfo(
+      level: map['level']?.toString(),
+      reason: map['reason']?.toString(),
+      dataGaps: gaps,
+    );
+  }
+
+  bool get hasContent =>
+      (level != null && level!.isNotEmpty) ||
+      (reason != null && reason!.isNotEmpty) ||
+      (dataGaps != null && dataGaps!.isNotEmpty);
 }

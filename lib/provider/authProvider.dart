@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'package:bcrypt/bcrypt.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../database/user_dao.dart';
 import '../models/local_user.dart';
@@ -9,15 +11,29 @@ final authProvider = StateNotifierProvider<AuthNotifier, LocalUser?>((ref) {
 
 class AuthNotifier extends StateNotifier<LocalUser?> {
   final UserDao _userDao = UserDao();
+  final Completer<void> _initCompleter = Completer<void>();
+  bool _isInitialized = false;
 
   AuthNotifier() : super(null) {
     _loadExistingUser();
   }
 
+  bool get isInitialized => _isInitialized;
+  Future<void> get initialized => _initCompleter.future;
+
   Future<void> _loadExistingUser() async {
-    final users = await _userDao.getAllUsers();
-    if (users.isNotEmpty) {
-      state = users.first;
+    try {
+      final users = await _userDao.getAllUsers();
+      if (users.isNotEmpty) {
+        state = users.first;
+      }
+    } catch (e) {
+      debugPrint('AuthNotifier init error loading user: $e');
+    } finally {
+      _isInitialized = true;
+      if (!_initCompleter.isCompleted) {
+        _initCompleter.complete();
+      }
     }
   }
 

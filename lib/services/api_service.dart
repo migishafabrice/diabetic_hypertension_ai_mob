@@ -15,19 +15,64 @@ class ApiService {
         'Accept': 'application/json',
       };
 
+  Future<Map<String, dynamic>> predictComplicationRisk(Map<String, dynamic> monitoringData) async {
+    try {
+      final response = await http
+          .post(
+            Uri.parse('$baseUrl/predict-risk'),
+            headers: headers,
+            body: jsonEncode(monitoringData),
+          )
+          .timeout(const Duration(seconds: 15));
+
+      if (response.statusCode == 200) {
+        return jsonDecode(response.body);
+      } else {
+        throw Exception('Failed to predict risk: ${response.statusCode}');
+      }
+    } on TimeoutException {
+      throw Exception('Risk prediction request timed out after 15 seconds');
+    } catch (e) {
+      throw Exception('Predict risk error: $e');
+    }
+  }
+
+  Future<Map<String, dynamic>> getUserRiskAssessment(int userId) async {
+    try {
+      final response = await http
+          .post(
+            Uri.parse('$baseUrl/ml/user-risk/$userId'),
+            headers: headers,
+          )
+          .timeout(const Duration(seconds: 15));
+
+      if (response.statusCode == 200) {
+        return jsonDecode(response.body);
+      } else {
+        throw Exception('Failed to get user risk assessment: ${response.statusCode}');
+      }
+    } catch (e) {
+      throw Exception('User risk assessment error: $e');
+    }
+  }
+
   Future<Map<String, dynamic>> syncData(Map<String, dynamic> syncPayload) async {
     try {
-      final response = await http.post(
-        Uri.parse('$baseUrl/sync'),
-        headers: headers,
-        body: jsonEncode(syncPayload),
-      );
+      final response = await http
+          .post(
+            Uri.parse('$baseUrl/sync'),
+            headers: headers,
+            body: jsonEncode(syncPayload),
+          )
+          .timeout(const Duration(seconds: 30));
 
       if (response.statusCode == 200) {
         return jsonDecode(response.body);
       } else {
         throw Exception('Failed to sync: ${response.statusCode}');
       }
+    } on TimeoutException {
+      throw Exception('Server timeout (30s). Please check backend server & database connection.');
     } catch (e) {
       throw Exception('Sync error: $e');
     }
