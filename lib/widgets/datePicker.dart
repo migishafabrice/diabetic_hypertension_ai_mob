@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'components.dart';
 
 class Datepicker extends StatelessWidget {
   final TextEditingController dateController;
@@ -10,26 +11,62 @@ class Datepicker extends StatelessWidget {
     required this.timeController,
   });
 
-  // Function to show date picker
+  static String todayIso() {
+    final now = DateTime.now();
+    return formatIsoDate(now);
+  }
+
+  static String formatIsoDate(DateTime d) {
+    return '${d.year.toString().padLeft(4, '0')}-'
+        '${d.month.toString().padLeft(2, '0')}-'
+        '${d.day.toString().padLeft(2, '0')}';
+  }
+
+  static String nowTimeIso() {
+    final now = TimeOfDay.now();
+    return formatIsoTime(now);
+  }
+
+  static String formatIsoTime(TimeOfDay t) {
+    return '${t.hour.toString().padLeft(2, '0')}:'
+        '${t.minute.toString().padLeft(2, '0')}:00';
+  }
+
+  static String normalizeTimeIso(String? raw) {
+    final parsed = parseFlexibleTime(raw);
+    if (parsed == null) return nowTimeIso();
+    return formatIsoTime(parsed);
+  }
+
+  static String formatDisplayTime(String? raw) {
+    final parsed = parseFlexibleTime(raw);
+    if (parsed == null) return raw ?? '';
+    return '${parsed.hour.toString().padLeft(2, '0')}:${parsed.minute.toString().padLeft(2, '0')}';
+  }
+
   static Future<void> selectDate(
     BuildContext context,
     TextEditingController controller,
   ) async {
+    final existing = DateTime.tryParse(controller.text.trim());
+    final now = DateTime.now();
+    final initial = (existing != null && !existing.isAfter(now)) ? existing : now;
+
     final DateTime? picked = await showDatePicker(
       context: context,
-      initialDate: DateTime.now(),
+      initialDate: initial,
       firstDate: DateTime(1900),
-      lastDate: DateTime.now(),
+      lastDate: now,
       builder: (context, child) => Theme(
         data: Theme.of(context).copyWith(
-          colorScheme: ColorScheme.light(
-            primary: Colors.blue, // Header background color
-            onPrimary: Colors.white, // Header text color
-            onSurface: Colors.black, // Body text color
+          colorScheme: const ColorScheme.light(
+            primary: Color(0xFF2E7D32),
+            onPrimary: Colors.white,
+            onSurface: Colors.black,
           ),
           textButtonTheme: TextButtonThemeData(
             style: TextButton.styleFrom(
-              foregroundColor: Colors.blue, // Button text color
+              foregroundColor: const Color(0xFF2E7D32),
             ),
           ),
         ),
@@ -37,22 +74,22 @@ class Datepicker extends StatelessWidget {
       ),
     );
     if (picked != null) {
-      controller.text =
-          "${picked.year}-${picked.month.toString().padLeft(2, '0')}-${picked.day.toString().padLeft(2, '0')}";
+      controller.text = formatIsoDate(picked);
     }
   }
 
-  // Function to show time picker
+  /// Stores canonical 24-hour ISO time (`HH:mm:ss`) so sorting and sync never break.
   static Future<void> selectTime(
     BuildContext context,
     TextEditingController controller,
   ) async {
+    final existing = parseFlexibleTime(controller.text);
     final TimeOfDay? picked = await showTimePicker(
       context: context,
-      initialTime: TimeOfDay.now(),
+      initialTime: existing ?? TimeOfDay.now(),
     );
     if (picked != null) {
-      controller.text = picked.format(context);
+      controller.text = formatIsoTime(picked);
     }
   }
 
@@ -77,7 +114,7 @@ class Datepicker extends StatelessWidget {
             controller: timeController,
             readOnly: true,
             decoration: const InputDecoration(
-              labelText: 'Time',
+              labelText: 'Time (24h)',
               prefixIcon: Icon(Icons.access_time),
             ),
             onTap: () => selectTime(context, timeController),

@@ -1,34 +1,54 @@
 import 'dart:async';
+
 import 'package:bcrypt/bcrypt.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+
 import '../database/user_dao.dart';
 import '../models/local_user.dart';
+import '../services/api_service.dart';
+import '../services/token_storage.dart';
+import 'aiProvider.dart';
+import 'bloodPressureProvider.dart';
+import 'bloodSugarProvider.dart';
+import 'bodyMeasurementProvider.dart';
+import 'exerciseProvider.dart';
+import 'foodProvider.dart';
+import 'medicationIntakeProvider.dart';
+import 'medicationProvider.dart';
+import 'symptomProvider.dart';
+import 'syncProvider.dart';
 
 final authProvider = StateNotifierProvider<AuthNotifier, LocalUser?>((ref) {
-  return AuthNotifier();
+  return AuthNotifier(ref);
 });
 
 class AuthNotifier extends StateNotifier<LocalUser?> {
-  final UserDao _userDao = UserDao();
+  final Ref _ref;
+  final UserDao _userDao;
+  final ApiService _apiService;
   final Completer<void> _initCompleter = Completer<void>();
   bool _isInitialized = false;
 
-  AuthNotifier() : super(null) {
+  AuthNotifier(
+    this._ref, {
+    UserDao? userDao,
+    ApiService? apiService,
+  })  : _userDao = userDao ?? UserDao(),
+        _apiService = apiService ?? ApiService(),
+        super(null) {
     _loadExistingUser();
   }
 
   bool get isInitialized => _isInitialized;
   Future<void> get initialized => _initCompleter.future;
+  bool get isAuthenticated => state != null;
 
   Future<void> _loadExistingUser() async {
     try {
-      final users = await _userDao.getAllUsers();
-      if (users.isNotEmpty) {
-        state = users.first;
-      }
+      // Explicit sign-in required on cold start for patient privacy.
     } catch (e) {
-      debugPrint('AuthNotifier init error loading user: $e');
+      debugPrint('AuthNotifier init error: $e');
     } finally {
       _isInitialized = true;
       if (!_initCompleter.isCompleted) {
@@ -37,32 +57,157 @@ class AuthNotifier extends StateNotifier<LocalUser?> {
     }
   }
 
-  bool get isAuthenticated => state != null;
-
   Future<Map<String, dynamic>> authenticateUser(
     String username,
     String password,
   ) async {
+    final cleanUsername = username.trim().toLowerCase();
+    if (cleanUsername.isEmpty || password.isEmpty) {
+      return {'success': false, 'error': 'Please enter your email and password.'};
+    }
+
+    // 1. Attempt cloud JWT login first so sync & AI/analytics have live tokens
+    Map<String, dynamic>? cloudLogin;
+    String? cloudError;
+    int? cloudStatus;
     try {
-      final localUser = await _userDao.getUserByUsername(username);
+      cloudLogin = await _apiService.loginUser({
+        'username': cleanUsername,
+        'password': password,
+      });
+    } catch (e) {
+      if (e is ApiHttpException) cloudStatus = e.statusCode;
+      cloudError = e.toString().replaceAll('Exception: ', '');
+    }
+
+    final localUser = await _userDao.getUserByUsername(cleanUsername);
+
+    if (cloudLogin != null) {
+      final cloudUserId = (cloudLogin['user_id'] as num?)?.toInt();
+      final cloudUserUuid = cloudLogin['user_uuid'] as String?;
+
+      // Fetch full cloud profile if available
+      Map<String, dynamic>? cloudProfile;
+      try {
+        cloudProfile = await _apiService.getMyProfile();
+      } catch (_) {}
+
+      final hashedPassword = BCrypt.hashpw(password, BCrypt.gensalt());
 
       if (localUser != null) {
-        if (verifyPassword(password, localUser.password)) {
-          state = localUser;
-          return {'success': true, 'user': localUser};
-        } else {
-          return {'success': false, 'error': 'Invalid password'};
-        }
+        final merged = localUser.copyWith(
+          cloudId: cloudUserId ?? localUser.cloudId,
+          userUuid: cloudUserUuid ?? localUser.userUuid,
+          password: hashedPassword,
+          nickname: (cloudProfile?['nickname'] as String?) ?? localUser.nickname,
+          function: (cloudProfile?['function'] as String?) ?? localUser.function,
+          address: (cloudProfile?['address'] as String?) ?? localUser.address,
+          dob: (cloudProfile?['dob'] as String?) ?? localUser.dob,
+          sex: (cloudProfile?['sex'] as String?) ?? localUser.sex,
+          firstDiagnosisDate:
+              (cloudProfile?['first_diagnosis_date'] as String?) ??
+                  localUser.firstDiagnosisDate,
+          smokingStatus: (cloudProfile?['smoking_status'] as String?) ??
+              localUser.smokingStatus,
+          alcoholConsumption:
+              (cloudProfile?['alcohol_consumption'] as String?) ??
+                  localUser.alcoholConsumption,
+          isSynced: 1,
+        );
+        await _userDao.updateUser(merged);
+        state = merged;
+        return {'success': true, 'user': merged};
       } else {
+        final created = LocalUser(
+          cloudId: cloudUserId,
+          userUuid: cloudUserUuid,
+          username: cleanUsername,
+          password: hashedPassword,
+          nickname: (cloudProfile?['nickname'] as String?) ??
+              cleanUsername.split('@').first,
+          function: cloudProfile?['function'] as String?,
+          address: cloudProfile?['address'] as String?,
+          dob: cloudProfile?['dob'] as String?,
+          sex: cloudProfile?['sex'] as String?,
+          firstDiagnosisDate: cloudProfile?['first_diagnosis_date'] as String?,
+          smokingStatus: cloudProfile?['smoking_status'] as String?,
+          alcoholConsumption: cloudProfile?['alcohol_consumption'] as String?,
+          createdAt: DateTime.now().toUtc().toIso8601String(),
+          isSynced: 1,
+        );
+        final localId = await _userDao.insertUser(created);
+        final saved = created.copyWith(id: localId);
+        state = saved;
+        return {'success': true, 'user': saved};
+      }
+    }
+
+    // 2. Offline-first fallback for already-provisioned local account
+    if (localUser != null) {
+      if (verifyPassword(password, localUser.password)) {
+        String? warning;
+        // The server is reachable but does not know this account: it was created
+        // while offline, so register it now. Otherwise it could never sync.
+        if (cloudStatus == 401 && localUser.cloudId == null) {
+          try {
+            final linked = await _registerInCloud(localUser, password);
+            await _userDao.updateUser(linked);
+            state = linked;
+            return {'success': true, 'user': linked};
+          } catch (e) {
+            warning =
+                'Your data is saved on this phone only. Cloud backup failed: '
+                '${e.toString().replaceAll('Exception: ', '')}';
+          }
+        }
+        state = localUser;
         return {
-          'success': false,
-          'error': 'User not found. Please register first.',
+          'success': true,
+          'user': localUser,
+          'offline': true,
+          if (warning != null) 'warning': warning,
         };
       }
-    } catch (e) {
-      print('Auth error: $e');
-      return {'success': false, 'error': 'Error during login: $e'};
+      return {'success': false, 'error': 'Invalid email or password.'};
     }
+
+    return {
+      'success': false,
+      'error': cloudError ?? 'Account not found. Please register first.',
+    };
+  }
+
+  /// Creates the account on the server, signs in, and returns it linked to its cloud ID.
+  Future<LocalUser> _registerInCloud(LocalUser user, String password) async {
+    final optional = <String, String?>{
+      'function': user.function,
+      'address': user.address,
+      'dob': user.dob,
+      'sex': user.sex,
+      'first_diagnosis_date': user.firstDiagnosisDate,
+      'smoking_status': user.smokingStatus,
+      'alcohol_consumption': user.alcoholConsumption,
+    };
+    final created = await _apiService.registerUser({
+      'username': user.username,
+      'password': password,
+      'nickname': user.nickname,
+      for (final field in optional.entries)
+        if (field.value != null && field.value!.trim().isNotEmpty)
+          field.key: field.value!.trim(),
+    });
+    final linked = user.copyWith(
+      cloudId: (created['id'] as num?)?.toInt(),
+      userUuid: created['user_uuid'] as String?,
+      isSynced: 1,
+    );
+    try {
+      await _apiService.loginUser({'username': user.username, 'password': password});
+    } catch (e) {
+      // The account exists; the next sign-in will fetch tokens.
+      debugPrint('Cloud sign-in after registration deferred: $e');
+    }
+    return linked;
   }
 
   Future<Map<String, dynamic>> registerUser({
@@ -77,40 +222,75 @@ class AuthNotifier extends StateNotifier<LocalUser?> {
     String? smokingStatus,
     String? alcoholConsumption,
   }) async {
+    final cleanUsername = username.trim().toLowerCase();
+    if (password.length < 8) {
+      return {
+        'success': false,
+        'error': 'Password must be at least 8 characters long.',
+      };
+    }
+
     try {
-      final existingUser = await _userDao.getUserByUsername(username);
+      final existingUser = await _userDao.getUserByUsername(cleanUsername);
       if (existingUser != null) {
-        return {'success': false, 'error': 'Username already exists'};
+        return {'success': false, 'error': 'An account with this email already exists.'};
       }
 
-      String hashedPassword = BCrypt.hashpw(password, BCrypt.gensalt());
-
-      LocalUser newUser = LocalUser(
-        username: username,
-        password: hashedPassword,
-        nickname: nickname,
-        function: function,
-        address: address,
+      var newUser = LocalUser(
+        username: cleanUsername,
+        password: BCrypt.hashpw(password, BCrypt.gensalt()),
+        nickname: nickname.trim(),
+        function: function?.trim(),
+        address: address?.trim(),
         dob: dob,
         sex: sex,
         firstDiagnosisDate: firstDiagnosisDate,
         smokingStatus: smokingStatus,
         alcoholConsumption: alcoholConsumption,
-        createdAt: DateTime.now().toIso8601String(),
+        createdAt: DateTime.now().toUtc().toIso8601String(),
         isSynced: 0,
       );
 
-      int userId = await _userDao.insertUser(newUser);
+      var offline = false;
+      try {
+        newUser = await _registerInCloud(newUser, password);
+      } on ApiHttpException catch (e) {
+        if (e.message.toLowerCase().contains('already registered')) {
+          return {'success': false, 'error': 'This email is already registered. Please sign in.'};
+        }
+        // The server refused the details (or is rate limiting): let the user fix or retry
+        if (e.statusCode < 500) return {'success': false, 'error': e.message};
+        offline = true;
+        debugPrint('Cloud registration deferred (HTTP ${e.statusCode})');
+      } catch (e) {
+        // Unreachable: keep a local account; the next online sign-in registers it
+        offline = true;
+        debugPrint('Cloud registration deferred (offline): $e');
+      }
+
+      final userId = await _userDao.insertUser(newUser);
       newUser = newUser.copyWith(id: userId);
       state = newUser;
-      return {'success': true, 'user': newUser};
+      return {'success': true, 'user': newUser, if (offline) 'offline': true};
     } catch (e) {
-      print('Register error: $e');
-      return {'success': false, 'error': 'Error during registration: $e'};
+      debugPrint('Register error: $e');
+      return {'success': false, 'error': 'Unable to complete registration. Please try again.'};
     }
   }
 
   Future<void> logout() async {
+    await TokenStorage.instance.clearSession();
+    // Clear every in-memory health provider to prevent cross-account data bleed
+    _ref.read(bloodSugarProvider.notifier).clearEntries();
+    _ref.read(bloodPressureProvider.notifier).clearEntries();
+    _ref.read(foodProvider.notifier).clearEntries();
+    _ref.read(exerciseProvider.notifier).clearEntries();
+    _ref.read(medicationProvider.notifier).clearEntries();
+    _ref.read(medicationIntakeProvider.notifier).clearEntries();
+    _ref.read(bodyMeasurementProvider.notifier).clearEntries();
+    _ref.read(symptomProvider.notifier).clearEntries();
+    _ref.read(aiRecommendationsProvider.notifier).clear();
+    _ref.read(syncProvider.notifier).resetState();
     state = null;
   }
 
@@ -118,14 +298,39 @@ class AuthNotifier extends StateNotifier<LocalUser?> {
     try {
       await _userDao.updateUser(user);
       state = user;
+      // Best-effort sync to backend /api/v1/auth/me
+      try {
+        final token = await TokenStorage.instance.getAccessToken();
+        if (token != null && token.isNotEmpty) {
+          await _apiService.updateMyProfile({
+            'nickname': user.nickname,
+            'function': user.function,
+            'address': user.address,
+            'dob': (user.dob != null && user.dob!.isNotEmpty) ? user.dob : null,
+            'sex': user.sex,
+            'first_diagnosis_date': (user.firstDiagnosisDate != null &&
+                    user.firstDiagnosisDate!.isNotEmpty)
+                ? user.firstDiagnosisDate
+                : null,
+            'smoking_status': user.smokingStatus,
+            'alcohol_consumption': user.alcoholConsumption,
+          });
+        }
+      } catch (e) {
+        debugPrint('Cloud profile update deferred: $e');
+      }
       return {'success': true};
     } catch (e) {
-      print('Update user error: $e');
-      return {'success': false, 'error': 'Error updating profile: $e'};
+      debugPrint('Update user error: $e');
+      return {'success': false, 'error': 'Unable to update profile.'};
     }
   }
 
   static bool verifyPassword(String plainTextPassword, String hashedPassword) {
-    return BCrypt.checkpw(plainTextPassword, hashedPassword);
+    try {
+      return BCrypt.checkpw(plainTextPassword, hashedPassword);
+    } catch (_) {
+      return false;
+    }
   }
 }

@@ -1,8 +1,7 @@
-import 'package:flutter/cupertino.dart';
-import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:diacare/provider/authProvider.dart';
 import 'package:diacare/widgets/components.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 class Login extends ConsumerStatefulWidget {
   const Login({super.key});
@@ -16,6 +15,70 @@ class _LoginState extends ConsumerState<Login> {
   final TextEditingController _passwordController = TextEditingController();
   final _formKey = GlobalKey<FormState>();
   bool _obscurePassword = true;
+  bool _isSubmitting = false;
+
+  @override
+  void dispose() {
+    _usernameController.dispose();
+    _passwordController.dispose();
+    super.dispose();
+  }
+
+  void _showForgotPasswordDialog() {
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Password Recovery'),
+        content: const Text(
+          'For account security, DiaCare does not store plaintext passwords on this device. '
+          'If you have forgotten your password, please contact your DiaCare clinic administrator '
+          'or care coordinator to reset your account credentials.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('OK'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _submitLogin() async {
+    if (!_formKey.currentState!.validate() || _isSubmitting) return;
+    setState(() => _isSubmitting = true);
+    try {
+      final result = await ref
+          .read(authProvider.notifier)
+          .authenticateUser(
+            _usernameController.text.trim(),
+            _passwordController.text,
+          );
+      if (!mounted) return;
+      if (result['success'] == true) {
+        if (result['warning'] != null) {
+          showErrorSnackBar(
+            context,
+            result['warning'].toString(),
+            Icons.cloud_off,
+            Colors.orange,
+          );
+        }
+        Navigator.pushReplacementNamed(context, '/Dashboard');
+      } else {
+        showErrorSnackBar(
+          context,
+          result['error']?.toString() ?? 'Invalid email or password.',
+          Icons.error,
+          Colors.red,
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isSubmitting = false);
+      }
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -37,10 +100,9 @@ class _LoginState extends ConsumerState<Login> {
                 ),
               ),
             ),
-            Container(
+            SizedBox(
               width: double.infinity,
               height: 200,
-              decoration: const BoxDecoration(),
               child: Center(
                 child: Container(
                   width: 96,
@@ -95,7 +157,6 @@ class _LoginState extends ConsumerState<Login> {
                             color: Color(0xFF2E7D32),
                           ),
                         ),
-
                         const Text(
                           'Welcome Back!',
                           textAlign: TextAlign.center,
@@ -114,6 +175,8 @@ class _LoginState extends ConsumerState<Login> {
                         const SizedBox(height: 30),
                         TextFormField(
                           controller: _usernameController,
+                          keyboardType: TextInputType.emailAddress,
+                          autofillHints: const [AutofillHints.email],
                           decoration: InputDecoration(
                             labelText: 'Email',
                             prefixIcon: const Icon(Icons.email_outlined),
@@ -124,14 +187,19 @@ class _LoginState extends ConsumerState<Login> {
                               borderSide: BorderSide.none,
                             ),
                           ),
-                          validator: (value) => (value == null || value.isEmpty)
-                              ? 'Please enter your email'
-                              : null,
+                          validator: (value) {
+                            if (value == null || value.trim().isEmpty) {
+                              return 'Please enter your email';
+                            }
+                            return null;
+                          },
                         ),
                         const SizedBox(height: 20),
                         TextFormField(
                           controller: _passwordController,
                           obscureText: _obscurePassword,
+                          autofillHints: const [AutofillHints.password],
+                          onFieldSubmitted: (_) => _submitLogin(),
                           decoration: InputDecoration(
                             labelText: 'Password',
                             prefixIcon: const Icon(Icons.lock_outline),
@@ -163,7 +231,7 @@ class _LoginState extends ConsumerState<Login> {
                           mainAxisAlignment: MainAxisAlignment.end,
                           children: [
                             TextButton(
-                              onPressed: () {},
+                              onPressed: _showForgotPasswordDialog,
                               child: const Text(
                                 'Forgot Password?',
                                 style: TextStyle(
@@ -176,32 +244,7 @@ class _LoginState extends ConsumerState<Login> {
                         ),
                         const SizedBox(height: 20),
                         ElevatedButton(
-                          onPressed: () async {
-                            if (_formKey.currentState!.validate()) {
-                              final result = await ref
-                                  .read(authProvider.notifier)
-                                  .authenticateUser(
-                                    _usernameController.text,
-                                    _passwordController.text,
-                                  );
-                              if (result['success'] == true) {
-                                if (mounted) {
-                                  Navigator.pushReplacementNamed(
-                                    context,
-                                    '/Dashboard',
-                                  );
-                                }
-                              } else {
-                                showErrorSnackBar(
-                                  context,
-                                  result['error'] ??
-                                      'Invalid username or password',
-                                  Icons.error,
-                                  Colors.red,
-                                );
-                              }
-                            }
-                          },
+                          onPressed: _isSubmitting ? null : _submitLogin,
                           style: ElevatedButton.styleFrom(
                             backgroundColor: const Color(0xFF2E7D32),
                             foregroundColor: Colors.white,
@@ -211,20 +254,29 @@ class _LoginState extends ConsumerState<Login> {
                             ),
                             elevation: 3,
                           ),
-                          child: const Text(
-                            'Sign In',
-                            style: TextStyle(
-                              fontSize: 18,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
+                          child: _isSubmitting
+                              ? const SizedBox(
+                                  height: 22,
+                                  width: 22,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2.5,
+                                    color: Colors.white,
+                                  ),
+                                )
+                              : const Text(
+                                  'Sign In',
+                                  style: TextStyle(
+                                    fontSize: 18,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
                         ),
                         const SizedBox(height: 20),
                         Row(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
                             const Text(
-                              'Don\'t have an account?',
+                              "Don't have an account?",
                               style: TextStyle(
                                 color: Colors.black54,
                                 fontSize: 15,

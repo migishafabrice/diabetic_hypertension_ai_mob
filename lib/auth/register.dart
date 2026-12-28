@@ -1,11 +1,10 @@
-import 'package:flutter/cupertino.dart';
-import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:diacare/models/lifestyle_constants.dart';
 import 'package:diacare/provider/authProvider.dart';
 import 'package:diacare/widgets/components.dart';
 import 'package:diacare/widgets/datePicker.dart';
 import 'package:diacare/widgets/lifestyle_dropdown.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 class Register extends ConsumerStatefulWidget {
   const Register({super.key});
@@ -30,6 +29,80 @@ class _RegisterState extends ConsumerState<Register> {
   String? _alcoholConsumption;
   bool _obscurePassword = true;
   bool _obscureConfirmPassword = true;
+  bool _isSubmitting = false;
+
+  static final RegExp _emailRegex = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$');
+
+  @override
+  void dispose() {
+    _dateController.dispose();
+    _diagnosisDateController.dispose();
+    _passwordController.dispose();
+    _rPasswordController.dispose();
+    _nameController.dispose();
+    _emailController.dispose();
+    _functionController.dispose();
+    _addressController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submitRegister() async {
+    if (_isSubmitting) return;
+    if (!_formKey.currentState!.validate()) {
+      showErrorSnackBar(
+        context,
+        'Please complete all required fields with valid values.',
+        Icons.warning_amber_rounded,
+        Colors.orange,
+      );
+      return;
+    }
+
+    setState(() => _isSubmitting = true);
+    try {
+      final result = await ref
+          .read(authProvider.notifier)
+          .registerUser(
+            username: _emailController.text.trim(),
+            password: _passwordController.text,
+            nickname: _nameController.text.trim(),
+            function: _functionController.text.trim(),
+            address: _addressController.text.trim(),
+            dob: _dateController.text,
+            sex: _sex,
+            firstDiagnosisDate: _diagnosisDateController.text.isEmpty
+                ? null
+                : _diagnosisDateController.text,
+            smokingStatus: _smokingStatus,
+            alcoholConsumption: _alcoholConsumption,
+          );
+
+      if (!mounted) return;
+
+      if (result['success'] == true) {
+        showErrorSnackBar(
+          context,
+          result['offline'] == true
+              ? 'Account saved on this phone only. Sign in again when online to back it up.'
+              : 'You are registered successfully!',
+          result['offline'] == true ? Icons.cloud_off : Icons.check_circle,
+          result['offline'] == true ? Colors.orange : Colors.green,
+        );
+        Navigator.pushReplacementNamed(context, '/Dashboard');
+      } else {
+        showErrorSnackBar(
+          context,
+          result['error']?.toString() ?? 'Error registering user.',
+          Icons.error,
+          Colors.red,
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isSubmitting = false);
+      }
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -45,11 +118,10 @@ class _RegisterState extends ConsumerState<Register> {
               ),
             ),
           ),
-          Container(
+          const SizedBox(
             width: double.infinity,
             height: 200,
-            decoration: const BoxDecoration(),
-            child: const Icon(
+            child: Icon(
               Icons.health_and_safety,
               size: 80,
               color: Colors.white70,
@@ -57,9 +129,10 @@ class _RegisterState extends ConsumerState<Register> {
           ),
           Positioned(
             top: 150,
+            left: 0,
+            right: 0,
+            bottom: 0,
             child: Container(
-              width: MediaQuery.of(context).size.width,
-              height: MediaQuery.of(context).size.height - 210,
               decoration: const BoxDecoration(
                 color: Colors.white,
                 borderRadius: BorderRadius.only(
@@ -111,7 +184,7 @@ class _RegisterState extends ConsumerState<Register> {
                           ),
                         ),
                         validator: (value) {
-                          if (value == null || value.isEmpty) {
+                          if (value == null || value.trim().isEmpty) {
                             return 'Please enter your name';
                           }
                           return null;
@@ -120,6 +193,7 @@ class _RegisterState extends ConsumerState<Register> {
                       const SizedBox(height: 15),
                       TextFormField(
                         controller: _emailController,
+                        keyboardType: TextInputType.emailAddress,
                         decoration: InputDecoration(
                           labelText: 'Email (Username)',
                           prefixIcon: const Icon(Icons.email_outlined),
@@ -130,9 +204,14 @@ class _RegisterState extends ConsumerState<Register> {
                             borderSide: BorderSide.none,
                           ),
                         ),
-                        validator: (value) => (value == null || value.isEmpty)
-                            ? 'Please enter your email'
-                            : null,
+                        validator: (value) {
+                          final v = value?.trim() ?? '';
+                          if (v.isEmpty) return 'Please enter your email';
+                          if (!_emailRegex.hasMatch(v)) {
+                            return 'Please enter a valid email address';
+                          }
+                          return null;
+                        },
                       ),
                       const SizedBox(height: 15),
                       TextFormField(
@@ -147,9 +226,10 @@ class _RegisterState extends ConsumerState<Register> {
                             borderSide: BorderSide.none,
                           ),
                         ),
-                        validator: (value) => value == null || value.isEmpty
-                            ? 'Please enter your occupation'
-                            : null,
+                        validator: (value) =>
+                            value == null || value.trim().isEmpty
+                                ? 'Please enter your occupation'
+                                : null,
                       ),
                       const SizedBox(height: 15),
                       TextFormField(
@@ -241,7 +321,7 @@ class _RegisterState extends ConsumerState<Register> {
                         controller: _passwordController,
                         obscureText: _obscurePassword,
                         decoration: InputDecoration(
-                          labelText: 'Password',
+                          labelText: 'Password (min 8 characters)',
                           prefixIcon: const Icon(Icons.lock_outline),
                           suffixIcon: IconButton(
                             icon: Icon(
@@ -262,9 +342,15 @@ class _RegisterState extends ConsumerState<Register> {
                             borderSide: BorderSide.none,
                           ),
                         ),
-                        validator: (value) => value == null || value.isEmpty
-                            ? 'Please enter your password'
-                            : null,
+                        validator: (value) {
+                          if (value == null || value.isEmpty) {
+                            return 'Please enter a password';
+                          }
+                          if (value.length < 8) {
+                            return 'Password must be at least 8 characters';
+                          }
+                          return null;
+                        },
                       ),
                       const SizedBox(height: 15),
                       TextFormField(
@@ -295,65 +381,14 @@ class _RegisterState extends ConsumerState<Register> {
                         ),
                         validator: (value) =>
                             value == null ||
-                                value.isEmpty ||
-                                _passwordController.text !=
-                                    _rPasswordController.text
-                            ? 'Passwords do not match'
-                            : null,
+                                    value.isEmpty ||
+                                    _passwordController.text != value
+                                ? 'Passwords do not match'
+                                : null,
                       ),
                       const SizedBox(height: 30),
                       ElevatedButton(
-                        onPressed: () async {
-                          if (!_formKey.currentState!.validate()) {
-                            showErrorSnackBar(
-                              context,
-                              'Please complete all required fields, including sex, smoking status, and alcohol consumption.',
-                              Icons.warning_amber_rounded,
-                              Colors.orange,
-                            );
-                            return;
-                          }
-
-                          final result = await ref
-                              .read(authProvider.notifier)
-                              .registerUser(
-                                username: _emailController.text.trim(),
-                                password: _passwordController.text,
-                                nickname: _nameController.text.trim(),
-                                function: _functionController.text.trim(),
-                                address: _addressController.text.trim(),
-                                dob: _dateController.text,
-                                sex: _sex,
-                                firstDiagnosisDate:
-                                    _diagnosisDateController.text.isEmpty
-                                    ? null
-                                    : _diagnosisDateController.text,
-                                smokingStatus: _smokingStatus,
-                                alcoholConsumption: _alcoholConsumption,
-                              );
-
-                          if (!mounted) return;
-
-                          if (result['success'] == true) {
-                            showErrorSnackBar(
-                              context,
-                              'You are registered successfully!',
-                              Icons.check_circle,
-                              Colors.green,
-                            );
-                            Navigator.pushReplacementNamed(
-                              context,
-                              '/Dashboard',
-                            );
-                          } else {
-                            showErrorSnackBar(
-                              context,
-                              result['error'] ?? 'Error registering user!',
-                              Icons.error,
-                              Colors.red,
-                            );
-                          }
-                        },
+                        onPressed: _isSubmitting ? null : _submitRegister,
                         style: ElevatedButton.styleFrom(
                           backgroundColor: const Color(0xFF2E7D32),
                           foregroundColor: Colors.white,
@@ -363,13 +398,22 @@ class _RegisterState extends ConsumerState<Register> {
                           ),
                           elevation: 3,
                         ),
-                        child: const Text(
-                          'Create Account',
-                          style: TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
+                        child: _isSubmitting
+                            ? const SizedBox(
+                                height: 22,
+                                width: 22,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2.5,
+                                  color: Colors.white,
+                                ),
+                              )
+                            : const Text(
+                                'Create Account',
+                                style: TextStyle(
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
                       ),
                       const SizedBox(height: 20),
                       Row(

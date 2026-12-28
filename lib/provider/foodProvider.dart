@@ -1,4 +1,3 @@
-import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../database/food_intake_dao.dart';
 import '../models/local_food_intake.dart';

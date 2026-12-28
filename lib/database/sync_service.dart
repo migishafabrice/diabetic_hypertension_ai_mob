@@ -1,24 +1,23 @@
-import '../models/local_blood_sugar.dart';
 import '../models/local_blood_pressure.dart';
+import '../models/local_blood_sugar.dart';
+import '../models/local_body_measurement.dart';
 import '../models/local_food_intake.dart';
-import '../models/local_physical_activity.dart';
 import '../models/local_medication.dart';
 import '../models/local_medication_intake.dart';
-import '../models/local_body_measurement.dart';
+import '../models/local_physical_activity.dart';
 import '../models/local_symptom.dart';
-import 'user_dao.dart';
+import '../services/api_service.dart';
+import '../services/token_storage.dart';
 import 'blood_pressure_dao.dart';
 import 'blood_sugar_dao.dart';
-import 'physical_activity_dao.dart';
+import 'body_measurement_dao.dart';
 import 'food_intake_dao.dart';
 import 'medication_dao.dart';
 import 'medication_intake_dao.dart';
-import 'body_measurement_dao.dart';
+import 'physical_activity_dao.dart';
 import 'symptom_dao.dart';
-import '../services/api_service.dart';
 
 class SyncService {
-  final UserDao _userDao = UserDao();
   final BloodPressureDao _bloodPressureDao = BloodPressureDao();
   final BloodSugarDao _bloodSugarDao = BloodSugarDao();
   final PhysicalActivityDao _physicalActivityDao = PhysicalActivityDao();
@@ -27,431 +26,542 @@ class SyncService {
   final MedicationIntakeDao _medicationIntakeDao = MedicationIntakeDao();
   final BodyMeasurementDao _bodyMeasurementDao = BodyMeasurementDao();
   final SymptomDao _symptomDao = SymptomDao();
-  final ApiService _apiService = ApiService();
+  final ApiService _apiService;
 
-  Future<Map<String, dynamic>> syncAll(int userId) async {
-    try {
-      final syncPayload = await _buildSyncPayload(userId);
-      final response = await _apiService.syncData(syncPayload);
+  SyncService({ApiService? apiService})
+      : _apiService = apiService ?? ApiService();
 
-      if (response['success'] == true || response['synced_ids'] != null) {
-        await _processServerData(response['server_data'] ?? {}, userId);
-        await _markAsSynced(response['synced_ids'] ?? {}, userId);
-        return {
-          'success': true,
-          'synced_ids': response['synced_ids'],
-          'lastSyncTime': DateTime.now().toIso8601String(),
-        };
-      }
-
-      return response;
-    } catch (e) {
-      rethrow;
+  Future<Map<String, dynamic>> syncAll(int localUserId) async {
+    final token = await TokenStorage.instance.getAccessToken();
+    if (token == null || token.isEmpty) {
+      throw const ApiUnauthorizedException(
+        'Sign in while online to sync your data to the cloud.',
+      );
     }
+
+    final syncPayload = await buildSyncPayload(localUserId);
+    final response = await _apiService.syncData(syncPayload);
+
+    if (response['success'] == true || response['synced_ids'] != null) {
+      await applyServerResponse(response, localUserId);
+      final serverTs =
+          response['server_timestamp'] as String? ??
+          DateTime.now().toUtc().toIso8601String();
+      await TokenStorage.instance.saveLastSyncedAt(localUserId, serverTs);
+
+      final rejected = _asStringMap(response['rejected']);
+      return {
+        'success': true,
+        'rejected_count': rejected.values.fold<int>(
+          0,
+          (sum, list) => sum + (list is List ? list.length : 0),
+        ),
+        'synced_ids': _asStringMap(response['synced_ids']),
+        'deleted_ids': _asStringMap(response['deleted_ids']),
+        'lastSyncTime': serverTs,
+      };
+    }
+
+    return response;
   }
 
-  Future<Map<String, dynamic>> _buildSyncPayload(int userId) async {
-    final unsyncedBloodSugar = await _bloodSugarDao.getUnsyncedBloodSugar();
+  Future<Map<String, dynamic>> buildSyncPayload(int localUserId) async {
+    final unsyncedBloodSugar =
+        await _bloodSugarDao.getUnsyncedBloodSugar(localUserId);
     final unsyncedBloodPressure =
-        await _bloodPressureDao.getUnsyncedBloodPressure();
-    final unsyncedFood = await _foodIntakeDao.getUnsyncedFoodIntake();
-    final unsyncedActivity = await _physicalActivityDao.getUnsyncedActivity();
-    final unsyncedMeds = await _medicationDao.getUnsyncedMedications();
+        await _bloodPressureDao.getUnsyncedBloodPressure(localUserId);
+    final unsyncedFood =
+        await _foodIntakeDao.getUnsyncedFoodIntake(localUserId);
+    final unsyncedActivity =
+        await _physicalActivityDao.getUnsyncedActivity(localUserId);
+    final unsyncedMeds =
+        await _medicationDao.getUnsyncedMedications(localUserId);
     final unsyncedMedIntakes =
-        await _medicationIntakeDao.getUnsyncedIntake();
+        await _medicationIntakeDao.getUnsyncedIntake(localUserId);
     final unsyncedMeasurements =
-        await _bodyMeasurementDao.getUnsyncedMeasurements();
-    final unsyncedSymptoms = await _symptomDao.getUnsyncedSymptoms();
+        await _bodyMeasurementDao.getUnsyncedMeasurements(localUserId);
+    final unsyncedSymptoms =
+        await _symptomDao.getUnsyncedSymptoms(localUserId);
+
+    // Map local medication IDs -> prescription UUID & cloud ID for intake FK resolution
+    final allUserMeds =
+        await _medicationDao.getAllMedicationsForUser(localUserId);
+    final medByLocalId = <int, LocalMedication>{
+      for (final m in allUserMeds)
+        if (m.id != null) m.id!: m,
+    };
+
+    final lastSyncedAt = await TokenStorage.instance.getLastSyncedAt(localUserId);
 
     return {
-      'user_id': userId,
-      'blood_sugar': unsyncedBloodSugar
-          .map((e) => _bloodSugarToJson(e))
+      if (lastSyncedAt != null) 'last_synced_at': lastSyncedAt,
+      'blood_sugar': unsyncedBloodSugar.map(_bloodSugarToJson).toList(),
+      'blood_pressure':
+          unsyncedBloodPressure.map(_bloodPressureToJson).toList(),
+      'food_intake': unsyncedFood.map(_foodIntakeToJson).toList(),
+      'physical_activity': unsyncedActivity.map(_activityToJson).toList(),
+      'medication_prescriptions': unsyncedMeds.map(_medicationToJson).toList(),
+      'medication_intake': unsyncedMedIntakes
+          .map((mi) => _medIntakeToJson(mi, medByLocalId[mi.medicationId]))
           .toList(),
-      'blood_pressure': unsyncedBloodPressure
-          .map((e) => _bloodPressureToJson(e))
-          .toList(),
-      'food_intake': unsyncedFood.map((e) => _foodIntakeToJson(e)).toList(),
-      'physical_activity':
-          unsyncedActivity.map((e) => _activityToJson(e)).toList(),
-      'medication_prescriptions':
-          unsyncedMeds.map((e) => _medicationToJson(e)).toList(),
-      'medication_intake':
-          unsyncedMedIntakes.map((e) => _medIntakeToJson(e)).toList(),
       'body_measurements':
-          unsyncedMeasurements.map((e) => _measurementToJson(e)).toList(),
-      'symptoms': unsyncedSymptoms.map((e) => _symptomToJson(e)).toList(),
+          unsyncedMeasurements.map(_measurementToJson).toList(),
+      'symptoms': unsyncedSymptoms.map(_symptomToJson).toList(),
     };
   }
 
-  Map<String, dynamic> _bloodSugarToJson(LocalBloodSugar bs) {
-    return {
-      'id': bs.cloudId,
-      'local_id': bs.id,
-      'user_id': bs.userid,
-      'blood_sugar_level': bs.level,
-      'blood_measurement_unit': bs.unit,
-      'blood_measurement_context': bs.mealRelation,
-      'type_measurement': bs.typeMeasurement,
-      'date_taken_on': bs.dateTakenOn,
-      'time_taken_on': bs.timeTakenOn,
-      'note': bs.note,
-      'sync_status': bs.syncStatus,
-    };
+  Map<String, dynamic> _bloodSugarToJson(LocalBloodSugar bs) => {
+        'id': bs.cloudId,
+        'local_id': bs.id,
+        'record_uuid': bs.recordUuid,
+        'blood_sugar_level': bs.level,
+        'blood_measurement_unit': bs.unit ?? 'mg/dL',
+        'blood_measurement_context': bs.mealRelation,
+        'type_measurement': bs.typeMeasurement,
+        'date_taken_on': bs.dateTakenOn,
+        'time_taken_on': bs.timeTakenOn,
+        'note': bs.note,
+        'updated_at': bs.updatedAt,
+        'sync_status': bs.syncStatus,
+      };
+
+  Map<String, dynamic> _bloodPressureToJson(LocalBloodPressure bp) => {
+        'id': bp.cloudId,
+        'local_id': bp.id,
+        'record_uuid': bp.recordUuid,
+        'systolic': bp.systolic,
+        'diastolic': bp.diastolic,
+        'pulse': bp.pulse,
+        'date_taken_on': bp.dateTakenOn,
+        'time_taken_on': bp.timeTakenOn,
+        'note': bp.note,
+        'updated_at': bp.updatedAt,
+        'sync_status': bp.syncStatus,
+      };
+
+  Map<String, dynamic> _foodIntakeToJson(LocalFoodIntake f) => {
+        'id': f.cloudId,
+        'local_id': f.id,
+        'record_uuid': f.recordUuid,
+        'food_description': f.foodDescription,
+        'quantity': f.quantity,
+        'calories': f.calories,
+        'portion_size': f.portionSize,
+        'meal_type': f.mealType,
+        'intake_date': f.intakeDate,
+        'intake_time': f.intakeTime,
+        'note': f.note,
+        'updated_at': f.updatedAt,
+        'sync_status': f.syncStatus,
+      };
+
+  Map<String, dynamic> _activityToJson(LocalPhysicalActivity a) => {
+        'id': a.cloudId,
+        'local_id': a.id,
+        'record_uuid': a.recordUuid,
+        'exercise_type': a.exerciseType,
+        'intensity_level': a.intensity,
+        'duration_minutes': a.durationMinutes,
+        'exercise_date': a.exerciseDate,
+        'exercise_time': a.exerciseTime,
+        'calories_burned': a.caloriesBurned,
+        'note': a.note,
+        'updated_at': a.updatedAt,
+        'sync_status': a.syncStatus,
+      };
+
+  Map<String, dynamic> _medicationToJson(LocalMedication m) => {
+        'id': m.cloudId,
+        'local_id': m.id,
+        'prescription_uuid': m.recordUuid,
+        'record_uuid': m.recordUuid,
+        'medication_name': m.medicationName,
+        'medication_type': m.medicationType,
+        'dosage': m.dosage,
+        'frequency': m.frequency,
+        'note': m.note,
+        'active': m.active,
+        'updated_at': m.updatedAt,
+        'sync_status': m.syncStatus,
+      };
+
+  Map<String, dynamic> _medIntakeToJson(
+    LocalMedicationIntake mi,
+    LocalMedication? parentMed,
+  ) => {
+        'id': mi.cloudId,
+        'local_id': mi.id,
+        'intake_uuid': mi.recordUuid,
+        'record_uuid': mi.recordUuid,
+        'medication_id': parentMed?.cloudId,
+        'local_medication_id': mi.medicationId,
+        'prescription_uuid': parentMed?.recordUuid,
+        'dosage_taken': mi.dosageTaken,
+        'session': mi.session,
+        'intake_date': mi.intakeDate,
+        'intake_time': mi.intakeTime,
+        'note': mi.note,
+        'updated_at': mi.updatedAt,
+        'sync_status': mi.syncStatus,
+      };
+
+  Map<String, dynamic> _measurementToJson(LocalBodyMeasurement bm) => {
+        'id': bm.cloudId,
+        'local_id': bm.id,
+        'measurement_uuid': bm.recordUuid,
+        'record_uuid': bm.recordUuid,
+        'height_cm': bm.heightCm,
+        'weight_kg': bm.weightKg,
+        'bmi': bm.bmi,
+        'measurement_date': bm.measurementDate,
+        'measurement_time': bm.measurementTime,
+        'note': bm.note,
+        'updated_at': bm.updatedAt,
+        'sync_status': bm.syncStatus,
+      };
+
+  Map<String, dynamic> _symptomToJson(LocalSymptom s) => {
+        'id': s.cloudId,
+        'local_id': s.id,
+        'symptom_uuid': s.recordUuid,
+        'record_uuid': s.recordUuid,
+        'symptom_name': s.symptomName,
+        'severity': s.severity,
+        'recorded_date': s.recordedDate,
+        'recorded_time': s.recordedTime,
+        'note': s.note,
+        'updated_at': s.updatedAt,
+        'sync_status': s.syncStatus,
+      };
+
+  Map<String, dynamic> _asStringMap(dynamic raw) {
+    if (raw is Map<String, dynamic>) return raw;
+    if (raw is Map) {
+      return raw.map((k, v) => MapEntry(k.toString(), v));
+    }
+    return <String, dynamic>{};
   }
 
-  Map<String, dynamic> _bloodPressureToJson(LocalBloodPressure bp) {
-    return {
-      'id': bp.cloudId,
-      'local_id': bp.id,
-      'user_id': bp.userid,
-      'systolic': bp.systolic,
-      'diastolic': bp.diastolic,
-      'pulse': bp.pulse,
-      'date_taken_on': bp.dateTakenOn,
-      'time_taken_on': bp.timeTakenOn,
-      'note': bp.note,
-      'sync_status': bp.syncStatus,
-    };
+  Future<void> applyServerResponse(
+    Map<String, dynamic> response,
+    int localUserId,
+  ) async {
+    final deletedIds = _asStringMap(response['deleted_ids']);
+    final syncedIds = _asStringMap(response['synced_ids']);
+    final syncedUuids = _asStringMap(response['synced_uuids']);
+    final serverData = _asStringMap(response['server_data']);
+
+    // 1. Purge confirmed soft-deleted tombstones BEFORE upserting server data
+    await _purgeConfirmedDeletes(deletedIds, localUserId);
+
+    // 2. Mark pushed dirty rows as synced
+    await _markSyncedRows(syncedIds, syncedUuids, localUserId);
+
+    // 3. Idempotent UUID/cloudId upsert of server delta (zero duplicates!)
+    await _upsertServerData(serverData, localUserId);
   }
 
-  Map<String, dynamic> _foodIntakeToJson(LocalFoodIntake f) {
-    return {
-      'id': f.cloudId,
-      'local_id': f.id,
-      'user_id': f.userid,
-      'food_description': f.foodDescription,
-      'quantity': f.quantity,
-      'calories': f.calories,
-      'meal_type': f.mealType,
-      'intake_date': f.intakeDate,
-      'intake_time': f.intakeTime,
-      'note': f.note,
-      'sync_status': f.syncStatus,
-    };
+  List<int> _intList(dynamic raw) {
+    if (raw is! List) return const [];
+    return raw
+        .map((e) => e is num ? e.toInt() : int.tryParse(e.toString()))
+        .whereType<int>()
+        .toList();
   }
 
-  Map<String, dynamic> _activityToJson(LocalPhysicalActivity a) {
-    return {
-      'id': a.cloudId,
-      'local_id': a.id,
-      'user_id': a.userid,
-      'exercise_type': a.exerciseType,
-      'intensity_level': a.intensity,
-      'duration_minutes': a.durationMinutes,
-      'exercise_date': a.exerciseDate,
-      'exercise_time': a.exerciseTime,
-      'calories_burned': a.caloriesBurned,
-      'note': a.note,
-      'sync_status': a.syncStatus,
-    };
+  List<String> _strList(dynamic raw) {
+    if (raw is! List) return const [];
+    return raw.map((e) => e.toString()).where((s) => s.isNotEmpty).toList();
   }
 
-  Map<String, dynamic> _medicationToJson(LocalMedication m) {
-    return {
-      'id': m.cloudId,
-      'local_id': m.id,
-      'user_id': m.userid,
-      'medication_name': m.medicationName,
-      'medication_type': m.medicationType,
-      'dosage': m.dosage,
-      'frequency': m.frequency,
-      'note': m.note,
-      'active': m.active,
-      'sync_status': m.syncStatus,
-    };
+  Future<void> _purgeConfirmedDeletes(
+    Map<String, dynamic> deletedIds,
+    int userId,
+  ) async {
+    await _bloodSugarDao.purgeDeleted(userId, _intList(deletedIds['blood_sugar']));
+    await _bloodPressureDao.purgeDeleted(userId, _intList(deletedIds['blood_pressure']));
+    await _foodIntakeDao.purgeDeleted(userId, _intList(deletedIds['food_intake']));
+    await _physicalActivityDao.purgeDeleted(
+      userId,
+      _intList(deletedIds['physical_activity'] ?? deletedIds['exercises']),
+    );
+    await _medicationIntakeDao.purgeDeleted(
+      userId,
+      _intList(deletedIds['medication_intake'] ?? deletedIds['medication_dosages']),
+    );
+    await _medicationDao.purgeDeleted(
+      userId,
+      _intList(deletedIds['medication_prescriptions']),
+    );
+    await _bodyMeasurementDao.purgeDeleted(
+      userId,
+      _intList(deletedIds['body_measurements']),
+    );
+    await _symptomDao.purgeDeleted(userId, _intList(deletedIds['symptoms']));
   }
 
-  Map<String, dynamic> _medIntakeToJson(LocalMedicationIntake mi) {
-    return {
-      'id': mi.cloudId,
-      'local_id': mi.id,
-      'user_id': mi.userid,
-      'medication_id': mi.medicationId,
-      'dosage_taken': mi.dosageTaken,
-      'session': mi.session,
-      'intake_date': mi.intakeDate,
-      'intake_time': mi.intakeTime,
-      'note': mi.note,
-      'sync_status': mi.syncStatus,
-    };
+  Future<void> _markSyncedRows(
+    Map<String, dynamic> syncedIds,
+    Map<String, dynamic> syncedUuids,
+    int userId,
+  ) async {
+    await _bloodSugarDao.markSynced(
+      userId,
+      _intList(syncedIds['blood_sugar']),
+      _strList(syncedUuids['blood_sugar']),
+    );
+    await _bloodPressureDao.markSynced(
+      userId,
+      _intList(syncedIds['blood_pressure']),
+      _strList(syncedUuids['blood_pressure']),
+    );
+    await _foodIntakeDao.markSynced(
+      userId,
+      _intList(syncedIds['food_intake']),
+      _strList(syncedUuids['food_intake']),
+    );
+    await _physicalActivityDao.markSynced(
+      userId,
+      _intList(syncedIds['physical_activity'] ?? syncedIds['exercises']),
+      _strList(syncedUuids['physical_activity']),
+    );
+    await _medicationDao.markSynced(
+      userId,
+      _intList(syncedIds['medication_prescriptions']),
+      _strList(syncedUuids['medication_prescriptions']),
+    );
+    await _medicationIntakeDao.markSynced(
+      userId,
+      _intList(syncedIds['medication_intake'] ?? syncedIds['medication_dosages']),
+      _strList(syncedUuids['medication_intake']),
+    );
+    await _bodyMeasurementDao.markSynced(
+      userId,
+      _intList(syncedIds['body_measurements']),
+      _strList(syncedUuids['body_measurements']),
+    );
+    await _symptomDao.markSynced(
+      userId,
+      _intList(syncedIds['symptoms']),
+      _strList(syncedUuids['symptoms']),
+    );
   }
 
-  Map<String, dynamic> _measurementToJson(LocalBodyMeasurement bm) {
-    return {
-      'id': bm.cloudId,
-      'local_id': bm.id,
-      'user_id': bm.userid,
-      'height_cm': bm.heightCm,
-      'weight_kg': bm.weightKg,
-      'bmi': bm.bmi,
-      'measurement_date': bm.measurementDate,
-      'measurement_time': bm.measurementTime,
-      'note': bm.note,
-      'sync_status': bm.syncStatus,
-    };
-  }
-
-  Map<String, dynamic> _symptomToJson(LocalSymptom s) {
-    return {
-      'id': s.cloudId,
-      'local_id': s.id,
-      'user_id': s.userid,
-      'symptom_name': s.symptomName,
-      'severity': s.severity,
-      'recorded_date': s.recordedDate,
-      'recorded_time': s.recordedTime,
-      'note': s.note,
-      'sync_status': s.syncStatus,
-    };
-  }
-
-  Future<void> _processServerData(
+  Future<void> _upsertServerData(
     Map<String, dynamic> serverData,
     int userId,
   ) async {
-    if (serverData['blood_sugar'] != null) {
-      for (var item in serverData['blood_sugar']) {
-        final bs = LocalBloodSugar(
-          cloudId: item['id'],
-          userid: userId,
-          level:
-              (item['level'] ?? item['blood_sugar_level'])?.toDouble() ?? 0.0,
-          unit: item['unit'] ?? item['blood_measurement_unit'],
-          mealRelation:
-              item['meal_relation'] ?? item['blood_measurement_context'],
-          typeMeasurement: item['type_measurement'],
-          dateTakenOn: item['date_taken_on']?.toString().split('T').first ??
-              item['blood_measurement_time']?.toString().split('T').first,
-          timeTakenOn: item['time_taken_on']?.toString() ??
-              item['blood_measurement_time']?.toString().split('T').last,
-          note: item['note'] ?? item['notes'],
-          syncStatus: 1,
-        );
-        await _bloodSugarDao.insertBloodSugar(bs);
-      }
-    }
-
-    if (serverData['blood_pressure'] != null) {
-      for (var item in serverData['blood_pressure']) {
-        final bp = LocalBloodPressure(
-          cloudId: item['id'],
-          userid: userId,
-          systolic: item['systolic'] as int? ?? 0,
-          diastolic: item['diastolic'] as int? ?? 0,
-          pulse: item['pulse'] as int?,
-          dateTakenOn: item['date_taken_on']?.toString().split('T').first ??
-              item['blood_pressure_time']?.toString().split('T').first,
-          timeTakenOn: item['time_taken_on']?.toString() ??
-              item['blood_pressure_time']?.toString().split('T').last,
-          note: item['note'],
-          syncStatus: 1,
-        );
-        await _bloodPressureDao.insertBloodPressure(bp);
-      }
-    }
-
-    if (serverData['food_intake'] != null) {
-      for (var item in serverData['food_intake']) {
-        final f = LocalFoodIntake(
-          cloudId: item['id'],
-          userid: userId,
-          foodDescription: item['food_description'] ?? '',
-          quantity: item['quantity'] as int?,
-          calories: item['calories'] as int?,
-          mealType: item['meal_type'] as String?,
-          intakeDate: item['intake_date']?.toString().split('T').first ?? '',
-          intakeTime: item['intake_time']?.toString(),
-          note: item['note'] as String?,
-          syncStatus: 1,
-        );
-        await _foodIntakeDao.insertFoodIntake(f);
-      }
-    }
-
-    if (serverData['physical_activity'] != null) {
-      for (var item in serverData['physical_activity']) {
-        final a = LocalPhysicalActivity(
-          cloudId: item['id'],
-          userid: userId,
-          exerciseType: item['exercise_type'] ?? '',
-          durationMinutes: item['duration_minutes'] as int? ?? 0,
-          intensity: item['intensity_level'] as String?,
-          caloriesBurned: item['calories_burned'] as int?,
-          exerciseDate:
-              item['exercise_date']?.toString().split('T').first ?? '',
-          exerciseTime: item['exercise_time']?.toString() ?? '',
-          note: item['note'] as String?,
-          syncStatus: 1,
-        );
-        await _physicalActivityDao.insertPhysicalActivity(a);
-      }
-    }
-
-    if (serverData['medication_prescriptions'] != null) {
-      for (var item in serverData['medication_prescriptions']) {
+    // Process prescriptions BEFORE medication intakes so local FK resolution always succeeds
+    final meds = serverData['medication_prescriptions'];
+    final cloudMedToLocalId = <int, int>{};
+    if (meds is List) {
+      for (final raw in meds) {
+        if (raw is! Map<String, dynamic>) continue;
+        final isDeleted = raw['deleted_at'] != null;
+        final cloudId = (raw['id'] as num?)?.toInt();
         final m = LocalMedication(
-          cloudId: item['id'],
+          cloudId: cloudId,
+          recordUuid:
+              (raw['record_uuid'] ?? raw['prescription_uuid']) as String?,
           userid: userId,
-          medicationName: item['medication_name'] ?? '',
-          medicationType: item['medication_type'] ?? '',
-          dosage: item['dosage'] ?? '',
-          frequency: item['frequency'] as int? ?? 1,
-          note: item['note'] as String?,
-          active: (item['active'] == true || item['active'] == 1),
+          medicationName: (raw['medication_name'] as String?) ?? '',
+          medicationType: (raw['medication_type'] as String?) ?? '',
+          dosage: (raw['dosage'] as String?) ?? '',
+          frequency: (raw['frequency'] as num?)?.toInt() ?? 1,
+          note: raw['note'] as String?,
+          active: raw['active'] == true || raw['active'] == 1,
+          updatedAt: raw['updated_at'] as String?,
           syncStatus: 1,
         );
-        await _medicationDao.insertMedication(m);
+        final localId =
+            await _medicationDao.upsertFromServer(m, isDeleted: isDeleted);
+        if (cloudId != null && localId != null) {
+          cloudMedToLocalId[cloudId] = localId;
+        }
       }
     }
 
-    if (serverData['medication_intake'] != null) {
-      for (var item in serverData['medication_intake']) {
+    final intakes =
+        serverData['medication_intake'] ?? serverData['medication_dosages'];
+    if (intakes is List) {
+      for (final raw in intakes) {
+        if (raw is! Map<String, dynamic>) continue;
+        final isDeleted = raw['deleted_at'] != null;
+        final cloudMedId = (raw['medication_id'] as num?)?.toInt();
+        int? localMedId =
+            cloudMedId != null ? cloudMedToLocalId[cloudMedId] : null;
+        if (localMedId == null && cloudMedId != null) {
+          final resolved = await _medicationDao.findByLocalOrCloudOrUuid(
+            userId: userId,
+            cloudId: cloudMedId,
+          );
+          localMedId = resolved?.id;
+        }
+        if (localMedId == null && !isDeleted) {
+          // Cannot insert orphaned intake violating FK constraint
+          continue;
+        }
         final mi = LocalMedicationIntake(
-          cloudId: item['id'],
+          cloudId: (raw['id'] as num?)?.toInt(),
+          recordUuid: (raw['record_uuid'] ?? raw['intake_uuid']) as String?,
           userid: userId,
-          medicationId: (item['medication_id'] as int?) ?? 0,
-          dosageTaken: item['dosage_taken'] ?? '',
-          session: item['session'] ?? '',
+          medicationId: localMedId ?? 0,
+          dosageTaken: (raw['dosage_taken'] as String?) ?? '',
+          session: (raw['session'] as String?) ?? '',
           intakeDate:
-              item['intake_date']?.toString().split('T').first ?? '',
-          intakeTime: item['intake_time']?.toString() ?? '',
-          note: item['note'] as String?,
+              raw['intake_date']?.toString().split('T').first ?? '',
+          intakeTime: raw['intake_time']?.toString() ?? '',
+          note: raw['note'] as String?,
+          updatedAt: raw['updated_at'] as String?,
           syncStatus: 1,
         );
-        await _medicationIntakeDao.insertMedicationIntake(mi);
+        await _medicationIntakeDao.upsertFromServer(mi, isDeleted: isDeleted);
       }
     }
 
-    if (serverData['body_measurements'] != null) {
-      for (var item in serverData['body_measurements']) {
+    final bloodSugars = serverData['blood_sugar'];
+    if (bloodSugars is List) {
+      for (final raw in bloodSugars) {
+        if (raw is! Map<String, dynamic>) continue;
+        final isDeleted = raw['deleted_at'] != null;
+        final bs = LocalBloodSugar(
+          cloudId: (raw['id'] as num?)?.toInt(),
+          recordUuid: raw['record_uuid'] as String?,
+          userid: userId,
+          level: ((raw['level'] ?? raw['blood_sugar_level']) as num?)
+                  ?.toDouble() ??
+              0.0,
+          unit: (raw['unit'] ?? raw['blood_measurement_unit']) as String?,
+          mealRelation:
+              (raw['meal_relation'] ?? raw['blood_measurement_context'])
+                  as String?,
+          typeMeasurement: raw['type_measurement'] as String?,
+          dateTakenOn: raw['date_taken_on']?.toString().split('T').first,
+          timeTakenOn: raw['time_taken_on']?.toString(),
+          note: (raw['note'] ?? raw['notes']) as String?,
+          updatedAt: raw['updated_at'] as String?,
+          syncStatus: 1,
+        );
+        await _bloodSugarDao.upsertFromServer(bs, isDeleted: isDeleted);
+      }
+    }
+
+    final bloodPressures = serverData['blood_pressure'];
+    if (bloodPressures is List) {
+      for (final raw in bloodPressures) {
+        if (raw is! Map<String, dynamic>) continue;
+        final isDeleted = raw['deleted_at'] != null;
+        final bp = LocalBloodPressure(
+          cloudId: (raw['id'] as num?)?.toInt(),
+          recordUuid: raw['record_uuid'] as String?,
+          userid: userId,
+          systolic: (raw['systolic'] as num?)?.toInt() ?? 0,
+          diastolic: (raw['diastolic'] as num?)?.toInt() ?? 0,
+          pulse: (raw['pulse'] as num?)?.toInt(),
+          dateTakenOn: raw['date_taken_on']?.toString().split('T').first,
+          timeTakenOn: raw['time_taken_on']?.toString(),
+          note: raw['note'] as String?,
+          updatedAt: raw['updated_at'] as String?,
+          syncStatus: 1,
+        );
+        await _bloodPressureDao.upsertFromServer(bp, isDeleted: isDeleted);
+      }
+    }
+
+    final foods = serverData['food_intake'];
+    if (foods is List) {
+      for (final raw in foods) {
+        if (raw is! Map<String, dynamic>) continue;
+        final isDeleted = raw['deleted_at'] != null;
+        final f = LocalFoodIntake(
+          cloudId: (raw['id'] as num?)?.toInt(),
+          recordUuid: raw['record_uuid'] as String?,
+          userid: userId,
+          foodDescription: (raw['food_description'] as String?) ?? '',
+          quantity: (raw['quantity'] as num?)?.toInt(),
+          calories: (raw['calories'] as num?)?.toInt(),
+          portionSize: raw['portion_size'] as String?,
+          mealType: raw['meal_type'] as String?,
+          intakeDate:
+              raw['intake_date']?.toString().split('T').first ?? '',
+          intakeTime: raw['intake_time']?.toString(),
+          note: raw['note'] as String?,
+          updatedAt: raw['updated_at'] as String?,
+          syncStatus: 1,
+        );
+        await _foodIntakeDao.upsertFromServer(f, isDeleted: isDeleted);
+      }
+    }
+
+    final activities =
+        serverData['physical_activity'] ?? serverData['exercises'];
+    if (activities is List) {
+      for (final raw in activities) {
+        if (raw is! Map<String, dynamic>) continue;
+        final isDeleted = raw['deleted_at'] != null;
+        final a = LocalPhysicalActivity(
+          cloudId: (raw['id'] as num?)?.toInt(),
+          recordUuid: raw['record_uuid'] as String?,
+          userid: userId,
+          exerciseType: (raw['exercise_type'] as String?) ?? '',
+          durationMinutes: (raw['duration_minutes'] as num?)?.toInt() ?? 0,
+          intensity: raw['intensity_level'] as String?,
+          caloriesBurned: (raw['calories_burned'] as num?)?.toInt(),
+          exerciseDate:
+              raw['exercise_date']?.toString().split('T').first ?? '',
+          exerciseTime: raw['exercise_time']?.toString() ?? '',
+          note: raw['note'] as String?,
+          updatedAt: raw['updated_at'] as String?,
+          syncStatus: 1,
+        );
+        await _physicalActivityDao.upsertFromServer(a, isDeleted: isDeleted);
+      }
+    }
+
+    final measurements = serverData['body_measurements'];
+    if (measurements is List) {
+      for (final raw in measurements) {
+        if (raw is! Map<String, dynamic>) continue;
+        final isDeleted = raw['deleted_at'] != null;
         final bm = LocalBodyMeasurement(
-          cloudId: item['id'],
+          cloudId: (raw['id'] as num?)?.toInt(),
+          recordUuid:
+              (raw['record_uuid'] ?? raw['measurement_uuid']) as String?,
           userid: userId,
           heightCm:
-              (item['height_cm'] ?? item['height'])?.toDouble() ?? 0.0,
+              ((raw['height_cm'] ?? raw['height']) as num?)?.toDouble() ?? 0.0,
           weightKg:
-              (item['weight_kg'] ?? item['weight'])?.toDouble() ?? 0.0,
-          bmi: (item['bmi'])?.toDouble() ?? 0.0,
+              ((raw['weight_kg'] ?? raw['weight']) as num?)?.toDouble() ?? 0.0,
+          bmi: (raw['bmi'] as num?)?.toDouble() ?? 0.0,
           measurementDate:
-              item['measurement_date']?.toString().split('T').first ?? '',
-          measurementTime: item['measurement_time']?.toString() ?? '',
-          note: item['note'] as String?,
+              raw['measurement_date']?.toString().split('T').first ?? '',
+          measurementTime: raw['measurement_time']?.toString() ?? '',
+          note: raw['note'] as String?,
+          updatedAt: raw['updated_at'] as String?,
           syncStatus: 1,
         );
-        await _bodyMeasurementDao.insertMeasurement(bm);
+        await _bodyMeasurementDao.upsertFromServer(bm, isDeleted: isDeleted);
       }
     }
 
-    if (serverData['symptoms'] != null) {
-      for (var item in serverData['symptoms']) {
+    final symptoms = serverData['symptoms'];
+    if (symptoms is List) {
+      for (final raw in symptoms) {
+        if (raw is! Map<String, dynamic>) continue;
+        final isDeleted = raw['deleted_at'] != null;
         final s = LocalSymptom(
-          cloudId: item['id'],
+          cloudId: (raw['id'] as num?)?.toInt(),
+          recordUuid: (raw['record_uuid'] ?? raw['symptom_uuid']) as String?,
           userid: userId,
-          symptomName: item['symptom_name'] ?? '',
-          severity: item['severity'] as int?,
-          recordedDate: item['recorded_date']?.toString().split('T').first,
-          recordedTime: item['recorded_time']?.toString(),
-          note: item['note'] as String?,
+          symptomName: (raw['symptom_name'] as String?) ?? '',
+          severity: (raw['severity'] as num?)?.toInt(),
+          recordedDate: raw['recorded_date']?.toString().split('T').first,
+          recordedTime: raw['recorded_time']?.toString(),
+          note: raw['note'] as String?,
+          updatedAt: raw['updated_at'] as String?,
           syncStatus: 1,
         );
-        await _symptomDao.insertSymptom(s);
-      }
-    }
-  }
-
-  Future<void> _markAsSynced(
-      Map<String, dynamic> syncedIds, int userId) async {
-    Set<String> _toSet(dynamic rawList) {
-      if (rawList is! List) return {};
-      return rawList.map((e) => e.toString()).toSet();
-    }
-
-    final bsSet = _toSet(syncedIds['blood_sugar']);
-    if (bsSet.isNotEmpty) {
-      final all = await _bloodSugarDao.getAllBloodSugarForUser(userId);
-      for (var bs in all) {
-        if (bsSet.contains(bs.id.toString()) || (bs.cloudId != null && bsSet.contains(bs.cloudId.toString()))) {
-          final updated = bs.copyWith(syncStatus: 1);
-          await _bloodSugarDao.updateBloodSugar(updated);
-        }
-      }
-    }
-
-    final bpSet = _toSet(syncedIds['blood_pressure']);
-    if (bpSet.isNotEmpty) {
-      final all = await _bloodPressureDao.getAllBloodPressureForUser(userId);
-      for (var bp in all) {
-        if (bpSet.contains(bp.id.toString()) || (bp.cloudId != null && bpSet.contains(bp.cloudId.toString()))) {
-          final updated = bp.copyWith(syncStatus: 1);
-          await _bloodPressureDao.updateBloodPressure(updated);
-        }
-      }
-    }
-
-    final foodSet = _toSet(syncedIds['food_intake']);
-    if (foodSet.isNotEmpty) {
-      final all = await _foodIntakeDao.getAllFoodForUser(userId);
-      for (var f in all) {
-        if (foodSet.contains(f.id.toString()) || (f.cloudId != null && foodSet.contains(f.cloudId.toString()))) {
-          final updated = f.copyWith(syncStatus: 1);
-          await _foodIntakeDao.updateFoodIntake(updated);
-        }
-      }
-    }
-
-    final actSet = _toSet(syncedIds['physical_activity'] ?? syncedIds['exercises']);
-    if (actSet.isNotEmpty) {
-      final all = await _physicalActivityDao.getAllActivityForUser(userId);
-      for (var a in all) {
-        if (actSet.contains(a.id.toString()) || (a.cloudId != null && actSet.contains(a.cloudId.toString()))) {
-          final updated = a.copyWith(syncStatus: 1);
-          await _physicalActivityDao.updatePhysicalActivity(updated);
-        }
-      }
-    }
-
-    final medSet = _toSet(syncedIds['medication_prescriptions']);
-    if (medSet.isNotEmpty) {
-      final all = await _medicationDao.getAllMedicationsForUser(userId);
-      for (var m in all) {
-        if (medSet.contains(m.id.toString()) || (m.cloudId != null && medSet.contains(m.cloudId.toString()))) {
-          final updated = m.copyWith(syncStatus: 1);
-          await _medicationDao.updateMedication(updated);
-        }
-      }
-    }
-
-    final medIntakeSet = _toSet(syncedIds['medication_intake'] ?? syncedIds['medication_dosages']);
-    if (medIntakeSet.isNotEmpty) {
-      final all = await _medicationIntakeDao.getAllIntakeForUser(userId);
-      for (var mi in all) {
-        if (medIntakeSet.contains(mi.id.toString()) || (mi.cloudId != null && medIntakeSet.contains(mi.cloudId.toString()))) {
-          final updated = mi.copyWith(syncStatus: 1);
-          await _medicationIntakeDao.updateMedicationIntake(updated);
-        }
-      }
-    }
-
-    final bmSet = _toSet(syncedIds['body_measurements']);
-    if (bmSet.isNotEmpty) {
-      final all = await _bodyMeasurementDao.getMeasurementsByUserId(userId);
-      for (var bm in all) {
-        if (bmSet.contains(bm.id.toString()) || (bm.cloudId != null && bmSet.contains(bm.cloudId.toString()))) {
-          final updated = bm.copyWith(syncStatus: 1);
-          await _bodyMeasurementDao.updateMeasurement(updated);
-        }
-      }
-    }
-
-    final symSet = _toSet(syncedIds['symptoms']);
-    if (symSet.isNotEmpty) {
-      final all = await _symptomDao.getAllSymptomsForUser(userId);
-      for (var s in all) {
-        if (symSet.contains(s.id.toString()) || (s.cloudId != null && symSet.contains(s.cloudId.toString()))) {
-          final updated = s.copyWith(syncStatus: 1);
-          await _symptomDao.updateSymptom(updated);
-        }
+        await _symptomDao.upsertFromServer(s, isDeleted: isDeleted);
       }
     }
   }

@@ -47,10 +47,6 @@ class AiServiceException implements Exception {
   String toString() {
     final buffer = StringBuffer('AiServiceException($type): $message');
     if (statusCode != null) buffer.write(' [status=$statusCode]');
-    if (cause != null) buffer.write(' | cause=${cause.runtimeType}: $cause');
-    if (responseBody != null && responseBody!.isNotEmpty) {
-      buffer.write(' | response=$responseBody');
-    }
     return buffer.toString();
   }
 
@@ -59,29 +55,30 @@ class AiServiceException implements Exception {
     StackTrace? stackTrace,
   }) {
     if (error is AiServiceException) {
-      _debugLog('AiServiceException.fromError (already mapped)', error, stackTrace);
       return error;
     }
 
     final text = error.toString();
     final lower = text.toLowerCase();
-    final errorTypeName = error.runtimeType.toString();
 
-    _debugLog(
-      'AiServiceException.fromError mapping raw error',
-      error,
-      stackTrace,
-      extra: {'errorType': errorTypeName, 'raw': text},
+    AiLogger.error(
+      'Mapping AI service error',
+      error: error,
+      stackTrace: stackTrace,
+      data: {'errorType': error.runtimeType.toString()},
     );
 
-    if (lower.contains('gemini_api_key') ||
+    if (lower.contains('unauthorized') ||
+        lower.contains('401') ||
+        lower.contains('gemini_api_key') ||
         lower.contains('api_key_invalid') ||
         lower.contains('invalid api key')) {
       return AiServiceException(
         type: AiFailureType.authentication,
         message: text,
         userMessage:
-            'The Gemini API key is missing or invalid. Update GEMINI_API_KEY in the app configuration.\n\nDebug: $errorTypeName — $text',
+            'Your session has expired or AI access could not be authenticated. Please sign in again.',
+        statusCode: 401,
         cause: error,
       );
     }
@@ -95,7 +92,7 @@ class AiServiceException implements Exception {
         type: AiFailureType.invalidRequest,
         message: text,
         userMessage:
-            'The AI request was rejected by Gemini (HTTP 400).\n\nDebug: $errorTypeName — $text',
+            'The AI service could not process this request. Please sync your data and try again.',
         statusCode: 400,
         cause: error,
       );
@@ -108,7 +105,7 @@ class AiServiceException implements Exception {
         type: AiFailureType.modelNotFound,
         message: text,
         userMessage:
-            'The configured Gemini model is unavailable (HTTP 404). Update GEMINI_MODEL in .env.\n\nDebug: $errorTypeName — $text',
+            'The AI recommendation service is currently unavailable. Please try again later.',
         statusCode: 404,
         cause: error,
       );
@@ -119,7 +116,7 @@ class AiServiceException implements Exception {
         type: AiFailureType.timeout,
         message: text,
         userMessage:
-            'The AI request timed out.\n\nDebug: $errorTypeName — $text',
+            'The AI analysis took too long to respond. Please try again in a moment.',
         cause: error,
       );
     }
@@ -134,40 +131,31 @@ class AiServiceException implements Exception {
         type: AiFailureType.network,
         message: text,
         userMessage:
-            'Unable to reach the AI service.\n\nDebug: $errorTypeName — $text',
+            'Unable to reach the DiaCare server. Check your internet connection and try again.',
         cause: error,
       );
     }
 
     if (lower.contains('formatexception') ||
         lower.contains('unexpected end of input') ||
-        lower.contains('jsonunsupportedobjecterror') ||
-        lower.contains('encodable object failed') ||
-        lower.contains('not json-encodable') ||
         lower.contains('empty response') ||
         lower.contains('invalid json')) {
       return AiServiceException(
         type: AiFailureType.invalidResponse,
         message: text,
         userMessage:
-            'The Gemini API returned an empty or invalid response. Check that your GEMINI_API_KEY in .env is a valid key starting with AIzaSy...\n\nDebug: $errorTypeName — $text',
+            'Received an unexpected response from the AI service. Please try again shortly.',
         cause: error,
       );
     }
 
-    // Unknown — include full raw error so it can be traced in the UI + console.
-    final unknown = AiServiceException(
+    return AiServiceException(
       type: AiFailureType.unknown,
       message: text,
       userMessage:
-          'Could not generate recommendations.\n\n'
-          'Error type: $errorTypeName\n'
-          'Details: $text',
+          'Unable to generate AI recommendations right now. Please try again shortly.',
       cause: error,
     );
-
-    _debugLog('AiServiceException UNKNOWN mapped', unknown, stackTrace);
-    return unknown;
   }
 
   static AiServiceException quotaExceeded(
@@ -179,60 +167,14 @@ class AiServiceException implements Exception {
         ? ' Please wait about ${retryAfter.inSeconds} seconds before trying again.'
         : ' Please wait a minute before trying again.';
 
-    final exception = AiServiceException(
+    return AiServiceException(
       type: AiFailureType.quotaExceeded,
       message: message,
-      userMessage:
-          'Gemini free-tier rate limit reached (HTTP 429).$retryHint\n\nDebug: $message',
+      userMessage: 'AI service rate limit reached.$retryHint',
       statusCode: 429,
       retryAfter: retryAfter,
       cause: cause,
     );
-    _debugLog('AiServiceException quotaExceeded', exception, null);
-    return exception;
-  }
-
-  /// Temporary console logging — remove prints after debugging.
-  static void _debugLog(
-    String label,
-    Object error,
-    StackTrace? stackTrace, {
-    Map<String, Object?>? extra,
-  }) {
-    // ignore: avoid_print
-    print('========== AI ERROR TRACE ==========');
-    // ignore: avoid_print
-    print('[AI] $label');
-    // ignore: avoid_print
-    print('[AI] errorType=${error.runtimeType}');
-    // ignore: avoid_print
-    print('[AI] error=$error');
-    if (error is AiServiceException) {
-      // ignore: avoid_print
-      print('[AI] failureType=${error.type}');
-      // ignore: avoid_print
-      print('[AI] message=${error.message}');
-      // ignore: avoid_print
-      print('[AI] userMessage=${error.userMessage}');
-      // ignore: avoid_print
-      print('[AI] statusCode=${error.statusCode}');
-      // ignore: avoid_print
-      print('[AI] responseBody=${error.responseBody}');
-      // ignore: avoid_print
-      print('[AI] cause=${error.cause}');
-    }
-    if (extra != null && extra.isNotEmpty) {
-      // ignore: avoid_print
-      print('[AI] extra=$extra');
-    }
-    if (stackTrace != null) {
-      // ignore: avoid_print
-      print('[AI] stackTrace=\n$stackTrace');
-    }
-    // ignore: avoid_print
-    print('====================================');
-
-    AiLogger.error(label, error: error, stackTrace: stackTrace, data: extra);
   }
 
   static bool _isQuotaError(String lower) {

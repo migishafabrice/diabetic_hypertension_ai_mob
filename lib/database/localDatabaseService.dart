@@ -1,75 +1,75 @@
 import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
-import 'package:path_provider/path_provider.dart';
+import 'package:uuid/uuid.dart';
 
 class LocalDatabaseService {
   static final LocalDatabaseService instance =
       LocalDatabaseService._privateConstructor();
   static Database? _database;
+  static String? _customDbPathForTesting;
+  static const Uuid _uuid = Uuid();
 
   LocalDatabaseService._privateConstructor();
 
+  static const int _schemaVersion = 10;
+
+  @visibleForTesting
+  static Future<void> setCustomPathForTesting(String? dbPath) async {
+    await instance.close();
+    _customDbPathForTesting = dbPath;
+  }
+
   Future<Database> get database async {
-    if (_database != null) return _database!;
+    if (_database != null && _database!.isOpen) return _database!;
     _database = await _initDatabase();
     return _database!;
   }
 
   Future<Database> _initDatabase() async {
-    if (!kIsWeb && (Platform.isWindows || Platform.isLinux || Platform.isMacOS)) {
+    if (!kIsWeb &&
+        (Platform.isWindows || Platform.isLinux || Platform.isMacOS)) {
       sqfliteFfiInit();
       databaseFactory = databaseFactoryFfi;
     }
 
-    Directory documentsDirectory = await getApplicationDocumentsDirectory();
-    String path = join(documentsDirectory.path, 'health_app.db');
+    late final String dbPath;
+    if (_customDbPathForTesting != null) {
+      dbPath = _customDbPathForTesting!;
+    } else {
+      final Directory documentsDirectory =
+          await getApplicationDocumentsDirectory();
+      dbPath = join(documentsDirectory.path, 'health_app.db');
+    }
 
     return await openDatabase(
-      path,
-      version: 9,
+      dbPath,
+      version: _schemaVersion,
+      onConfigure: _onConfigure,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
       onOpen: _onOpen,
     );
   }
 
+  Future<void> _onConfigure(Database db) async {
+    await db.execute('PRAGMA foreign_keys = ON');
+  }
+
   Future<void> _onOpen(Database db) async {
-    await _ensureProfileColumns(db);
+    await _ensureAllColumnsAndIndexes(db);
   }
 
-  Future<void> _ensureProfileColumns(Database db) async {
-    final columns = await db.rawQuery('PRAGMA table_info(profiles)');
-    final columnNames = columns
-        .map((column) => column['name'] as String)
-        .toSet();
-
-    if (!columnNames.contains('smoking_status')) {
-      await db.execute('ALTER TABLE profiles ADD COLUMN smoking_status TEXT');
-    }
-    if (!columnNames.contains('alcohol_consumption')) {
-      await db.execute(
-        'ALTER TABLE profiles ADD COLUMN alcohol_consumption TEXT',
-      );
-    }
-    if (!columnNames.contains('sex')) {
-      await db.execute('ALTER TABLE profiles ADD COLUMN sex TEXT');
-    }
-    if (!columnNames.contains('sync_status')) {
-      await db.execute(
-        'ALTER TABLE profiles ADD COLUMN sync_status INTEGER DEFAULT 0',
-      );
-    }
-  }
-
-  Future _onCreate(Database db, int version) async {
-    // Profiles (users) table
+  Future<void> _createAllTables(Database db) async {
     await db.execute('''
       CREATE TABLE IF NOT EXISTS profiles (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         cloud_id INTEGER,
+        user_uuid TEXT,
         username TEXT NOT NULL UNIQUE,
         nickname TEXT,
         password TEXT NOT NULL,
@@ -81,15 +81,16 @@ class LocalDatabaseService {
         smoking_status TEXT,
         alcohol_consumption TEXT,
         created_at TEXT,
+        updated_at TEXT,
         sync_status INTEGER DEFAULT 0
       )
     ''');
 
-    // Bloodpressure table
     await db.execute('''
       CREATE TABLE IF NOT EXISTS bloodpressure (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         cloud_id INTEGER,
+        record_uuid TEXT,
         userid INTEGER NOT NULL,
         systolic INTEGER NOT NULL,
         diastolic INTEGER NOT NULL,
@@ -97,16 +98,17 @@ class LocalDatabaseService {
         note TEXT,
         date_taken_on TEXT,
         time_taken_on TEXT,
+        updated_at TEXT,
         sync_status INTEGER DEFAULT 0,
-        FOREIGN KEY (userid) REFERENCES profiles (id)
+        FOREIGN KEY (userid) REFERENCES profiles (id) ON DELETE CASCADE
       )
     ''');
 
-    // Bloodsugar table
     await db.execute('''
       CREATE TABLE IF NOT EXISTS bloodsugar (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         cloud_id INTEGER,
+        record_uuid TEXT,
         userid INTEGER NOT NULL,
         type_measurement TEXT,
         meal_relation TEXT,
@@ -115,34 +117,37 @@ class LocalDatabaseService {
         time_taken_on TEXT,
         note TEXT,
         unit TEXT,
+        updated_at TEXT,
         sync_status INTEGER DEFAULT 0,
-        FOREIGN KEY (userid) REFERENCES profiles (id)
+        FOREIGN KEY (userid) REFERENCES profiles (id) ON DELETE CASCADE
       )
     ''');
 
-    // Food intake table
     await db.execute('''
       CREATE TABLE IF NOT EXISTS food_intake (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         cloud_id INTEGER,
+        record_uuid TEXT,
         userid INTEGER NOT NULL,
         food_description TEXT NOT NULL,
         quantity INTEGER,
         calories INTEGER,
+        portion_size TEXT,
         meal_type TEXT,
         intake_date TEXT NOT NULL,
         intake_time TEXT,
         note TEXT,
+        updated_at TEXT,
         sync_status INTEGER DEFAULT 0,
-        FOREIGN KEY (userid) REFERENCES profiles (id)
+        FOREIGN KEY (userid) REFERENCES profiles (id) ON DELETE CASCADE
       )
     ''');
 
-    // Physical activity table
     await db.execute('''
       CREATE TABLE IF NOT EXISTS physical_activity (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         cloud_id INTEGER,
+        record_uuid TEXT,
         userid INTEGER NOT NULL,
         exercise_type TEXT NOT NULL,
         intensity_level TEXT,
@@ -151,16 +156,17 @@ class LocalDatabaseService {
         calories_burned INTEGER,
         exercise_date TEXT NOT NULL,
         note TEXT,
+        updated_at TEXT,
         sync_status INTEGER DEFAULT 0,
-        FOREIGN KEY (userid) REFERENCES profiles (id)
+        FOREIGN KEY (userid) REFERENCES profiles (id) ON DELETE CASCADE
       )
     ''');
 
-    // Medication prescriptions table
     await db.execute('''
       CREATE TABLE IF NOT EXISTS medication_prescriptions (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         cloud_id INTEGER,
+        record_uuid TEXT,
         userid INTEGER NOT NULL,
         medication_name TEXT NOT NULL,
         medication_type TEXT NOT NULL,
@@ -168,16 +174,17 @@ class LocalDatabaseService {
         frequency INTEGER NOT NULL,
         note TEXT,
         active INTEGER DEFAULT 1,
+        updated_at TEXT,
         sync_status INTEGER DEFAULT 0,
-        FOREIGN KEY (userid) REFERENCES profiles (id)
+        FOREIGN KEY (userid) REFERENCES profiles (id) ON DELETE CASCADE
       )
     ''');
 
-    // Medication intake table
     await db.execute('''
       CREATE TABLE IF NOT EXISTS medication_intake (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         cloud_id INTEGER,
+        record_uuid TEXT,
         userid INTEGER NOT NULL,
         medication_id INTEGER NOT NULL,
         dosage_taken TEXT NOT NULL,
@@ -185,33 +192,18 @@ class LocalDatabaseService {
         intake_date TEXT NOT NULL,
         intake_time TEXT NOT NULL,
         note TEXT,
+        updated_at TEXT,
         sync_status INTEGER DEFAULT 0,
-        FOREIGN KEY (userid) REFERENCES profiles (id),
-        FOREIGN KEY (medication_id) REFERENCES medication_prescriptions (id)
+        FOREIGN KEY (userid) REFERENCES profiles (id) ON DELETE CASCADE,
+        FOREIGN KEY (medication_id) REFERENCES medication_prescriptions (id) ON DELETE CASCADE
       )
     ''');
 
-    // Appointments table
-    await db.execute('''
-      CREATE TABLE IF NOT EXISTS appointments (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        cloud_id INTEGER,
-        userid INTEGER NOT NULL,
-        appointment_with TEXT NOT NULL,
-        appointment_type TEXT NOT NULL,
-        appointment_date TEXT NOT NULL,
-        appointment_status TEXT NOT NULL,
-        appointment_outcome TEXT,
-        sync_status INTEGER DEFAULT 0,
-        FOREIGN KEY (userid) REFERENCES profiles (id)
-      )
-    ''');
-
-    // Body measurements (height/weight/BMI) table
     await db.execute('''
       CREATE TABLE IF NOT EXISTS body_measurements (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         cloud_id INTEGER,
+        record_uuid TEXT,
         userid INTEGER NOT NULL,
         height_cm REAL NOT NULL,
         weight_kg REAL NOT NULL,
@@ -219,242 +211,137 @@ class LocalDatabaseService {
         measurement_date TEXT NOT NULL,
         measurement_time TEXT NOT NULL,
         note TEXT,
+        updated_at TEXT,
         sync_status INTEGER DEFAULT 0,
-        FOREIGN KEY (userid) REFERENCES profiles (id)
+        FOREIGN KEY (userid) REFERENCES profiles (id) ON DELETE CASCADE
       )
     ''');
 
-    // Symptoms table
     await db.execute('''
       CREATE TABLE IF NOT EXISTS symptoms (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         cloud_id INTEGER,
+        record_uuid TEXT,
         userid INTEGER NOT NULL,
         symptom_name TEXT NOT NULL,
         severity INTEGER,
         note TEXT,
         recorded_date TEXT,
         recorded_time TEXT,
+        updated_at TEXT,
         sync_status INTEGER DEFAULT 0,
-        FOREIGN KEY (userid) REFERENCES profiles (id)
+        FOREIGN KEY (userid) REFERENCES profiles (id) ON DELETE CASCADE
       )
     ''');
   }
 
-  Future _onUpgrade(Database db, int oldVersion, int newVersion) async {
-    if (oldVersion < 4) {
-      // Add first_diagnosis_date to profiles
-      try {
-        await db.execute(
-          'ALTER TABLE profiles ADD COLUMN first_diagnosis_date TEXT',
-        );
-      } catch (e) {
-        // Ignore if column already exists
-      }
-      // Create body_measurements table
-      await db.execute('''
-        CREATE TABLE IF NOT EXISTS body_measurements (
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          cloud_id INTEGER,
-          userid INTEGER NOT NULL,
-          height_cm REAL NOT NULL,
-          weight_kg REAL NOT NULL,
-          bmi REAL NOT NULL,
-          measurement_date TEXT NOT NULL,
-          measurement_time TEXT NOT NULL,
-          note TEXT,
-          sync_status INTEGER DEFAULT 0,
-          FOREIGN KEY (userid) REFERENCES profiles (id)
-        )
-      ''');
-    }
-    if (oldVersion < 6) {
-      // Recreate all tables with sync_status
-      await db.execute('DROP TABLE IF EXISTS bloodpressure');
-      await db.execute('DROP TABLE IF EXISTS bloodsugar');
-      await db.execute('DROP TABLE IF EXISTS food_intake');
-      await db.execute('DROP TABLE IF EXISTS physical_activity');
-      await db.execute('DROP TABLE IF EXISTS medication_prescriptions');
-      await db.execute('DROP TABLE IF EXISTS medication_intake');
-      await db.execute('DROP TABLE IF EXISTS appointments');
-      await db.execute('DROP TABLE IF EXISTS body_measurements');
+  Future<void> _onCreate(Database db, int version) async {
+    await _createAllTables(db);
+    await _ensureAllColumnsAndIndexes(db);
+  }
 
-      // Bloodpressure table
-      await db.execute('''
-        CREATE TABLE IF NOT EXISTS bloodpressure (
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          cloud_id INTEGER,
-          userid INTEGER NOT NULL,
-          systolic INTEGER NOT NULL,
-          diastolic INTEGER NOT NULL,
-          pulse INTEGER,
-          note TEXT,
-          date_taken_on TEXT,
-          time_taken_on TEXT,
-          sync_status INTEGER DEFAULT 0,
-          FOREIGN KEY (userid) REFERENCES profiles (id)
-        )
-      ''');
+  /// Strictly non-destructive upgrades: preserves all existing patient health
+  /// history across every version increment (never drops tables).
+  Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
+    await _createAllTables(db);
+    await _ensureAllColumnsAndIndexes(db);
+  }
 
-      // Bloodsugar table
-      await db.execute('''
-        CREATE TABLE IF NOT EXISTS bloodsugar (
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          cloud_id INTEGER,
-          userid INTEGER NOT NULL,
-          type_measurement TEXT,
-          meal_relation TEXT,
-          level REAL NOT NULL,
-          date_taken_on TEXT,
-          time_taken_on TEXT,
-          note TEXT,
-          unit TEXT,
-          sync_status INTEGER DEFAULT 0,
-          FOREIGN KEY (userid) REFERENCES profiles (id)
-        )
-      ''');
-
-      // Food intake table
-      await db.execute('''
-        CREATE TABLE IF NOT EXISTS food_intake (
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          cloud_id INTEGER,
-          userid INTEGER NOT NULL,
-          food_description TEXT NOT NULL,
-          quantity INTEGER,
-          calories INTEGER,
-          meal_type TEXT,
-          intake_date TEXT NOT NULL,
-          intake_time TEXT,
-          note TEXT,
-          sync_status INTEGER DEFAULT 0,
-          FOREIGN KEY (userid) REFERENCES profiles (id)
-        )
-      ''');
-
-      // Physical activity table
-      await db.execute('''
-        CREATE TABLE IF NOT EXISTS physical_activity (
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          cloud_id INTEGER,
-          userid INTEGER NOT NULL,
-          exercise_type TEXT NOT NULL,
-          intensity_level TEXT,
-          duration_minutes INTEGER NOT NULL,
-          exercise_time TEXT NOT NULL,
-          calories_burned INTEGER,
-          exercise_date TEXT NOT NULL,
-          note TEXT,
-          sync_status INTEGER DEFAULT 0,
-          FOREIGN KEY (userid) REFERENCES profiles (id)
-        )
-      ''');
-
-      // Medication prescriptions table
-      await db.execute('''
-        CREATE TABLE IF NOT EXISTS medication_prescriptions (
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          cloud_id INTEGER,
-          userid INTEGER NOT NULL,
-          medication_name TEXT NOT NULL,
-          medication_type TEXT NOT NULL,
-          dosage TEXT NOT NULL,
-          frequency INTEGER NOT NULL,
-          note TEXT,
-          active INTEGER DEFAULT 1,
-          sync_status INTEGER DEFAULT 0,
-          FOREIGN KEY (userid) REFERENCES profiles (id)
-        )
-      ''');
-
-      // Medication intake table
-      await db.execute('''
-        CREATE TABLE IF NOT EXISTS medication_intake (
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          cloud_id INTEGER,
-          userid INTEGER NOT NULL,
-          medication_id INTEGER NOT NULL,
-          dosage_taken TEXT NOT NULL,
-          session TEXT NOT NULL,
-          intake_date TEXT NOT NULL,
-          intake_time TEXT NOT NULL,
-          note TEXT,
-          sync_status INTEGER DEFAULT 0,
-          FOREIGN KEY (userid) REFERENCES profiles (id),
-          FOREIGN KEY (medication_id) REFERENCES medication_prescriptions (id)
-        )
-      ''');
-
-      // Appointments table
-      await db.execute('''
-        CREATE TABLE IF NOT EXISTS appointments (
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          cloud_id INTEGER,
-          userid INTEGER NOT NULL,
-          appointment_with TEXT NOT NULL,
-          appointment_type TEXT NOT NULL,
-          appointment_date TEXT NOT NULL,
-          appointment_status TEXT NOT NULL,
-          appointment_outcome TEXT,
-          sync_status INTEGER DEFAULT 0,
-          FOREIGN KEY (userid) REFERENCES profiles (id)
-        )
-      ''');
-
-      // Body measurements (height/weight/BMI) table
-      await db.execute('''
-        CREATE TABLE IF NOT EXISTS body_measurements (
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          cloud_id INTEGER,
-          userid INTEGER NOT NULL,
-          height_cm REAL NOT NULL,
-          weight_kg REAL NOT NULL,
-          bmi REAL NOT NULL,
-          measurement_date TEXT NOT NULL,
-          measurement_time TEXT NOT NULL,
-          note TEXT,
-          sync_status INTEGER DEFAULT 0,
-          FOREIGN KEY (userid) REFERENCES profiles (id)
-        )
-      ''');
-    }
-    if (oldVersion < 7) {
-      try {
-        await db.execute('ALTER TABLE profiles ADD COLUMN smoking_status TEXT');
-      } catch (_) {}
-      try {
-        await db.execute(
-          'ALTER TABLE profiles ADD COLUMN alcohol_consumption TEXT',
-        );
-      } catch (_) {}
-    }
-    if (oldVersion < 8) {
-      try {
-        await db.execute('ALTER TABLE profiles ADD COLUMN sex TEXT');
-      } catch (_) {}
-    }
-    if (oldVersion < 9) {
-      // Add symptoms table
-      await db.execute('''
-        CREATE TABLE IF NOT EXISTS symptoms (
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          cloud_id INTEGER,
-          userid INTEGER NOT NULL,
-          symptom_name TEXT NOT NULL,
-          severity INTEGER,
-          note TEXT,
-          recorded_date TEXT,
-          recorded_time TEXT,
-          sync_status INTEGER DEFAULT 0,
-          FOREIGN KEY (userid) REFERENCES profiles (id)
-        )
-      ''');
+  Future<void> _ensureColumn(
+    Database db,
+    String table,
+    String column,
+    String typeDef,
+  ) async {
+    final info = await db.rawQuery('PRAGMA table_info($table)');
+    final cols = info.map((c) => c['name'] as String).toSet();
+    if (!cols.contains(column)) {
+      await db.execute('ALTER TABLE $table ADD COLUMN $column $typeDef');
     }
   }
 
-  // Helper methods for CRUD operations
+  Future<void> _backfillUuids(
+    Database db,
+    String table,
+    String uuidColumn,
+  ) async {
+    final rows = await db.query(
+      table,
+      columns: ['id'],
+      where: '$uuidColumn IS NULL OR $uuidColumn = ?',
+      whereArgs: [''],
+    );
+    if (rows.isEmpty) return;
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    final batch = db.batch();
+    for (final row in rows) {
+      batch.update(
+        table,
+        {uuidColumn: _uuid.v4(), 'updated_at': nowIso},
+        where: 'id = ?',
+        whereArgs: [row['id']],
+      );
+    }
+    await batch.commit(noResult: true);
+  }
+
+  Future<void> _ensureAllColumnsAndIndexes(Database db) async {
+    // Profiles columns
+    await _ensureColumn(db, 'profiles', 'user_uuid', 'TEXT');
+    await _ensureColumn(db, 'profiles', 'first_diagnosis_date', 'TEXT');
+    await _ensureColumn(db, 'profiles', 'smoking_status', 'TEXT');
+    await _ensureColumn(db, 'profiles', 'alcohol_consumption', 'TEXT');
+    await _ensureColumn(db, 'profiles', 'sex', 'TEXT');
+    await _ensureColumn(db, 'profiles', 'updated_at', 'TEXT');
+    await _ensureColumn(db, 'profiles', 'sync_status', 'INTEGER DEFAULT 0');
+
+    // Food intake portion_size
+    await _ensureColumn(db, 'food_intake', 'portion_size', 'TEXT');
+
+    const healthTables = <String, String>{
+      'bloodpressure': 'date_taken_on',
+      'bloodsugar': 'date_taken_on',
+      'food_intake': 'intake_date',
+      'physical_activity': 'exercise_date',
+      'medication_prescriptions': 'id',
+      'medication_intake': 'intake_date',
+      'body_measurements': 'measurement_date',
+      'symptoms': 'recorded_date',
+    };
+
+    for (final entry in healthTables.entries) {
+      final table = entry.key;
+      final dateCol = entry.value;
+      await _ensureColumn(db, table, 'cloud_id', 'INTEGER');
+      await _ensureColumn(db, table, 'record_uuid', 'TEXT');
+      await _ensureColumn(db, table, 'updated_at', 'TEXT');
+      await _ensureColumn(db, table, 'sync_status', 'INTEGER DEFAULT 0');
+      await _backfillUuids(db, table, 'record_uuid');
+
+      await db.execute(
+        'CREATE UNIQUE INDEX IF NOT EXISTS idx_${table}_record_uuid ON $table(record_uuid)',
+      );
+      await db.execute(
+        'CREATE INDEX IF NOT EXISTS idx_${table}_user_sync ON $table(userid, sync_status)',
+      );
+      if (dateCol != 'id') {
+        await db.execute(
+          'CREATE INDEX IF NOT EXISTS idx_${table}_user_date ON $table(userid, $dateCol)',
+        );
+      }
+    }
+
+    await _backfillUuids(db, 'profiles', 'user_uuid');
+    await db.execute(
+      'CREATE UNIQUE INDEX IF NOT EXISTS idx_profiles_user_uuid ON profiles(user_uuid)',
+    );
+  }
+
   Future<void> close() async {
-    final db = await database;
-    db.close();
+    final db = _database;
+    if (db != null && db.isOpen) {
+      await db.close();
+    }
+    _database = null;
   }
 }

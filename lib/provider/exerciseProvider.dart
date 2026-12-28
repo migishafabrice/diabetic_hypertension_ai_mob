@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../database/physical_activity_dao.dart';
 import '../models/local_physical_activity.dart';
-import '../widgets/components.dart';
 
 final exerciseProvider =
     StateNotifierProvider<ExerciseProvider, List<LocalPhysicalActivity>>((ref) {

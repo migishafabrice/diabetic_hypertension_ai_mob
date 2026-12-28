@@ -1,16 +1,11 @@
-import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:diacare/provider/authProvider.dart';
-import 'package:diacare/database/blood_pressure_dao.dart';
-import 'package:diacare/database/blood_sugar_dao.dart';
-import 'package:diacare/database/food_intake_dao.dart';
-import 'package:diacare/database/physical_activity_dao.dart';
-import 'package:diacare/database/medication_intake_dao.dart';
-import 'package:diacare/database/symptom_dao.dart';
-import 'package:diacare/database/body_measurement_dao.dart';
+import 'package:diacare/services/clinical_scoring_service.dart';
 import 'package:diacare/widgets/app_bottom_nav.dart';
 import 'package:diacare/widgets/components.dart';
 import 'package:diacare/widgets/profile_icon.dart';
+import 'package:fl_chart/fl_chart.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 class BuildReport extends ConsumerStatefulWidget {
   const BuildReport({super.key});
@@ -21,52 +16,25 @@ class BuildReport extends ConsumerStatefulWidget {
 
 class _BuildReportState extends ConsumerState<BuildReport> {
   int _selectedIndex = 8;
-  DateTimeRange? _selectedDateRange;
+  late DateTimeRange _selectedDateRange;
   bool _isLoading = true;
+  ClinicalSummary? _summary;
 
-  final BloodPressureDao _bpDao = BloodPressureDao();
-  final BloodSugarDao _sugarDao = BloodSugarDao();
-  final FoodIntakeDao _foodDao = FoodIntakeDao();
-  final PhysicalActivityDao _activityDao = PhysicalActivityDao();
-  final MedicationIntakeDao _medIntakeDao = MedicationIntakeDao();
-  final SymptomDao _symptomDao = SymptomDao();
-  final BodyMeasurementDao _bmiDao = BodyMeasurementDao();
-
-  int _bpCount = 0;
-  String _bpAverage = '--';
-  String _bpStatus = 'No logs';
-
-  int _sugarCount = 0;
-  String _sugarAverage = '--';
-  String _sugarStatus = 'No logs';
-
-  int _activityCount = 0;
-  int _totalActivityMins = 0;
-  int _totalCaloriesBurned = 0;
-
-  int _foodCount = 0;
-  int _totalCaloriesIntake = 0;
-
-  int _medIntakeCount = 0;
-  int _symptomCount = 0;
-  int _bmiCount = 0;
-  String _latestBmi = '--';
+  DateTime _dateOnly(DateTime d) => DateTime(d.year, d.month, d.day);
 
   @override
   void initState() {
     super.initState();
-    final now = DateTime.now();
+    final today = _dateOnly(DateTime.now());
     _selectedDateRange = DateTimeRange(
-      start: now.subtract(const Duration(days: 30)),
-      end: now,
+      start: today.subtract(const Duration(days: 29)),
+      end: today,
     );
     Future.microtask(_loadReportData);
   }
 
   void _onTabTapped(int index) {
-    setState(() {
-      _selectedIndex = index;
-    });
+    setState(() => _selectedIndex = index);
     dashboardWidget(context, index);
   }
 
@@ -80,115 +48,30 @@ class _BuildReportState extends ConsumerState<BuildReport> {
     if (mounted) setState(() => _isLoading = true);
 
     try {
-      final userId = user.id!;
-      final bpList = await _bpDao.getAllBloodPressureForUser(userId);
-      final sugarList = await _sugarDao.getAllBloodSugarForUser(userId);
-      final foodList = await _foodDao.getAllFoodForUser(userId);
-      final activityList = await _activityDao.getAllActivityForUser(userId);
-      final medList = await _medIntakeDao.getAllIntakeForUser(userId);
-      final symptomList = await _symptomDao.getAllSymptomsForUser(userId);
-      final bmiList = await _bmiDao.getMeasurementsByUserId(userId);
-
-      final start = _selectedDateRange?.start ?? DateTime(2000);
-      final end = _selectedDateRange?.end.add(const Duration(days: 1)) ?? DateTime(2100);
-
-      bool inRange(String? dateStr) {
-        if (dateStr == null || dateStr.trim().isEmpty) return false;
-        final d = DateTime.tryParse(dateStr.trim());
-        if (d == null) return false;
-        return !d.isBefore(start) && d.isBefore(end);
-      }
-
-      // Filter BP
-      final filteredBp = bpList.where((e) => inRange(e.dateTakenOn)).toList();
-      int bpCount = filteredBp.length;
-      String bpAvg = '--';
-      String bpStat = 'No logs';
-      if (filteredBp.isNotEmpty) {
-        final avgSys = (filteredBp.fold<int>(0, (sum, e) => sum + e.systolic) / bpCount).round();
-        final avgDia = (filteredBp.fold<int>(0, (sum, e) => sum + e.diastolic) / bpCount).round();
-        bpAvg = '$avgSys/$avgDia';
-        bpStat = (avgSys >= 140 || avgDia >= 90)
-            ? 'High'
-            : (avgSys >= 130 || avgDia >= 80)
-            ? 'Elevated'
-            : 'Normal';
-      }
-
-      // Filter Sugar
-      final filteredSugar = sugarList.where((e) => inRange(e.dateTakenOn)).toList();
-      int sugarCount = filteredSugar.length;
-      String sugarAvg = '--';
-      String sugarStat = 'No logs';
-      if (filteredSugar.isNotEmpty) {
-        final avg = (filteredSugar.fold<double>(0, (sum, e) => sum + e.level) / sugarCount).round();
-        sugarAvg = '$avg mg/dL';
-        sugarStat = avg < 70
-            ? 'Low'
-            : avg <= 140
-            ? 'Normal'
-            : 'Elevated';
-      }
-
-      // Filter Activity
-      final filteredActivity = activityList.where((e) => inRange(e.exerciseDate)).toList();
-      int actCount = filteredActivity.length;
-      int actMins = filteredActivity.fold<int>(0, (sum, e) => sum + e.durationMinutes);
-      int actCals = filteredActivity.fold<int>(0, (sum, e) => sum + (e.caloriesBurned ?? 0));
-
-      // Filter Food
-      final filteredFood = foodList.where((e) => inRange(e.intakeDate)).toList();
-      int fCount = filteredFood.length;
-      int fCals = filteredFood.fold<int>(0, (sum, e) => sum + (e.calories ?? 0));
-
-      // Filter Meds, Symptoms, BMI
-      final filteredMeds = medList.where((e) => inRange(e.intakeDate)).toList();
-      final filteredSymptoms = symptomList.where((e) => inRange(e.recordedDate)).toList();
-      final filteredBmi = bmiList.where((e) => inRange(e.measurementDate)).toList();
-      String latestBmiVal = filteredBmi.isNotEmpty
-          ? filteredBmi.first.bmi.toStringAsFixed(1)
-          : (bmiList.isNotEmpty ? bmiList.first.bmi.toStringAsFixed(1) : '--');
-
+      final summary = await ClinicalScoringService.buildLocalSummary(
+        user,
+        startDate: _selectedDateRange.start,
+        endDate: _selectedDateRange.end,
+      );
       if (mounted) {
         setState(() {
-          _bpCount = bpCount;
-          _bpAverage = bpAvg;
-          _bpStatus = bpStat;
-
-          _sugarCount = sugarCount;
-          _sugarAverage = sugarAvg;
-          _sugarStatus = sugarStat;
-
-          _activityCount = actCount;
-          _totalActivityMins = actMins;
-          _totalCaloriesBurned = actCals;
-
-          _foodCount = fCount;
-          _totalCaloriesIntake = fCals;
-
-          _medIntakeCount = filteredMeds.length;
-          _symptomCount = filteredSymptoms.length;
-          _bmiCount = filteredBmi.length;
-          _latestBmi = latestBmiVal;
+          _summary = summary;
           _isLoading = false;
         });
       }
     } catch (e) {
-      debugPrint("Error loading report data: $e");
+      debugPrint('Error loading report data: $e');
       if (mounted) setState(() => _isLoading = false);
     }
   }
 
   Future<void> _selectDateRange() async {
+    final today = _dateOnly(DateTime.now());
     final picked = await showDateRangePicker(
       context: context,
-      firstDate: DateTime.now().subtract(const Duration(days: 365)),
-      lastDate: DateTime.now(),
-      initialDateRange: _selectedDateRange ??
-          DateTimeRange(
-            start: DateTime.now().subtract(const Duration(days: 30)),
-            end: DateTime.now(),
-          ),
+      firstDate: today.subtract(const Duration(days: 365)),
+      lastDate: today,
+      initialDateRange: _selectedDateRange,
       builder: (context, child) {
         return Theme(
           data: Theme.of(context).copyWith(
@@ -205,18 +88,21 @@ class _BuildReportState extends ConsumerState<BuildReport> {
 
     if (picked != null) {
       setState(() {
-        _selectedDateRange = picked;
+        _selectedDateRange = DateTimeRange(
+          start: _dateOnly(picked.start),
+          end: _dateOnly(picked.end),
+        );
       });
       _loadReportData();
     }
   }
 
   void _setPresetRange(int days) {
-    final now = DateTime.now();
+    final today = _dateOnly(DateTime.now());
     setState(() {
       _selectedDateRange = DateTimeRange(
-        start: now.subtract(Duration(days: days)),
-        end: now,
+        start: today.subtract(Duration(days: days - 1)),
+        end: today,
       );
     });
     _loadReportData();
@@ -225,7 +111,70 @@ class _BuildReportState extends ConsumerState<BuildReport> {
   @override
   Widget build(BuildContext context) {
     final user = ref.watch(authProvider);
-    final totalLogs = _bpCount + _sugarCount + _activityCount + _foodCount + _medIntakeCount + _symptomCount + _bmiCount;
+    final s = _summary;
+
+    final bpAvg = (s?.avgSystolic != null && s?.avgDiastolic != null)
+        ? '${s!.avgSystolic!.round()}/${s.avgDiastolic!.round()}'
+        : '--';
+    late String bpStat;
+    late Color bpColor;
+    if (s?.avgSystolic == null || s?.avgDiastolic == null) {
+      bpStat = 'No logs';
+      bpColor = Colors.grey;
+    } else if (s!.avgSystolic! < 90 || s.avgDiastolic! < 60) {
+      bpStat = 'Low (<90/60)';
+      bpColor = Colors.red;
+    } else if (s.avgSystolic! >= 140 || s.avgDiastolic! >= 90) {
+      bpStat = 'High';
+      bpColor = Colors.red;
+    } else if (s.avgSystolic! >= 130 || s.avgDiastolic! >= 80) {
+      bpStat = 'Elevated';
+      bpColor = Colors.orange;
+    } else {
+      bpStat = 'Normal (<130/80)';
+      bpColor = Colors.green;
+    }
+
+    final gVal = s?.avgFastingMgdl ?? s?.avgGlucoseMgdl;
+    final gIsFasting = s?.avgFastingMgdl != null;
+    final sugarAvg = gVal == null ? '--' : '${gVal.round()} mg/dL';
+    late String sugarStat;
+    late Color sugarColor;
+    if (gVal == null) {
+      sugarStat = 'No logs';
+      sugarColor = Colors.grey;
+    } else if (gVal < 70) {
+      sugarStat = 'Low (<70)';
+      sugarColor = Colors.red;
+    } else if (gIsFasting) {
+      if (gVal <= 130) {
+        sugarStat = 'Target (80-130)';
+        sugarColor = Colors.green;
+      } else if (gVal <= 180) {
+        sugarStat = 'Elevated';
+        sugarColor = Colors.orange;
+      } else {
+        sugarStat = 'High';
+        sugarColor = Colors.red;
+      }
+    } else {
+      if (gVal < 180) {
+        sugarStat = 'Target (<180)';
+        sugarColor = Colors.green;
+      } else {
+        sugarStat = 'High (>=180)';
+        sugarColor = Colors.red;
+      }
+    }
+
+    final portions = s?.portionBreakdown ?? const {};
+    final portionSummary = (s?.foodCount ?? 0) == 0
+        ? 'No meals logged'
+        : 'L:${portions['Light'] ?? 0} M:${portions['Moderate'] ?? 0} H:${portions['Heavy'] ?? 0}';
+
+    final whoTarget = s?.whoTargetMinutes ?? 150.0;
+    final actMins = s?.totalActivityMinutes ?? 0;
+    final actOnTarget = actMins >= whoTarget;
 
     return Scaffold(
       backgroundColor: const Color(0xFFF5F5F5),
@@ -233,7 +182,12 @@ class _BuildReportState extends ConsumerState<BuildReport> {
         child: Column(
           children: [
             Container(
-              padding: const EdgeInsets.only(top: 50, left: 20, right: 20, bottom: 20),
+              padding: const EdgeInsets.only(
+                top: 50,
+                left: 20,
+                right: 20,
+                bottom: 20,
+              ),
               decoration: const BoxDecoration(
                 gradient: LinearGradient(
                   colors: [Color(0xFF4CAF50), Color(0xFF8BC34A)],
@@ -251,12 +205,12 @@ class _BuildReportState extends ConsumerState<BuildReport> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Row(
-                        children: const [
+                      const Row(
+                        children: [
                           Icon(Icons.assessment, color: Colors.white, size: 28),
                           SizedBox(width: 8),
                           Text(
-                            'Health Reports',
+                            'DiaCare Reports',
                             style: TextStyle(
                               fontSize: 24,
                               fontWeight: FontWeight.bold,
@@ -272,8 +226,12 @@ class _BuildReportState extends ConsumerState<BuildReport> {
                             icon: const Icon(Icons.logout, color: Colors.white),
                             onPressed: () async {
                               await ref.read(authProvider.notifier).logout();
-                              if (mounted) {
-                                Navigator.pushReplacementNamed(context, '/Login');
+                              if (context.mounted) {
+                                Navigator.pushNamedAndRemoveUntil(
+                                  context,
+                                  '/Login',
+                                  (_) => false,
+                                );
                               }
                             },
                           ),
@@ -283,7 +241,7 @@ class _BuildReportState extends ConsumerState<BuildReport> {
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    "Dynamic summary for ${user?.nickname ?? 'User'}",
+                    'Clinical summary for ${user?.nickname ?? 'User'}',
                     style: const TextStyle(fontSize: 14, color: Colors.white70),
                   ),
                 ],
@@ -302,7 +260,7 @@ class _BuildReportState extends ConsumerState<BuildReport> {
                       borderRadius: BorderRadius.circular(16),
                       boxShadow: [
                         BoxShadow(
-                          color: Colors.grey.withOpacity(0.06),
+                          color: Colors.grey.withValues(alpha: 0.06),
                           blurRadius: 6,
                           offset: const Offset(0, 2),
                         ),
@@ -314,9 +272,10 @@ class _BuildReportState extends ConsumerState<BuildReport> {
                         Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            Row(
-                              children: const [
-                                Icon(Icons.date_range, color: Color(0xFF2E7D32), size: 20),
+                            const Row(
+                              children: [
+                                Icon(Icons.date_range,
+                                    color: Color(0xFF2E7D32), size: 20),
                                 SizedBox(width: 8),
                                 Text(
                                   'Filter Date Range',
@@ -335,7 +294,10 @@ class _BuildReportState extends ConsumerState<BuildReport> {
                               style: ElevatedButton.styleFrom(
                                 backgroundColor: const Color(0xFF4CAF50),
                                 foregroundColor: Colors.white,
-                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 8,
+                                ),
                                 shape: RoundedRectangleBorder(
                                   borderRadius: BorderRadius.circular(10),
                                 ),
@@ -356,18 +318,13 @@ class _BuildReportState extends ConsumerState<BuildReport> {
                         ),
                         const SizedBox(height: 8),
                         Text(
-                          _selectedDateRange == null
-                              ? 'All time records'
-                              : 'Period: ${_selectedDateRange!.start.day}/${_selectedDateRange!.start.month}/${_selectedDateRange!.start.year} - ${_selectedDateRange!.end.day}/${_selectedDateRange!.end.month}/${_selectedDateRange!.end.year}',
+                          'Period: ${_selectedDateRange.start.day}/${_selectedDateRange.start.month}/${_selectedDateRange.start.year} - ${_selectedDateRange.end.day}/${_selectedDateRange.end.month}/${_selectedDateRange.end.year} (${_selectedDateRange.end.difference(_selectedDateRange.start).inDays + 1} days)',
                           style: TextStyle(fontSize: 12, color: Colors.grey[700]),
                         ),
                       ],
                     ),
                   ),
-
                   const SizedBox(height: 16),
-
-                  // Overview Summary Header
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
@@ -380,13 +337,16 @@ class _BuildReportState extends ConsumerState<BuildReport> {
                         ),
                       ),
                       Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 4,
+                        ),
                         decoration: BoxDecoration(
-                          color: const Color(0xFF4CAF50).withOpacity(0.1),
+                          color: const Color(0xFF4CAF50).withValues(alpha: 0.1),
                           borderRadius: BorderRadius.circular(12),
                         ),
                         child: Text(
-                          '$totalLogs Total Log(s)',
+                          '${s?.totalLogs ?? 0} Total Log(s)',
                           style: const TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.bold,
@@ -396,9 +356,7 @@ class _BuildReportState extends ConsumerState<BuildReport> {
                       ),
                     ],
                   ),
-
                   const SizedBox(height: 12),
-
                   if (_isLoading)
                     const Center(
                       child: Padding(
@@ -407,7 +365,6 @@ class _BuildReportState extends ConsumerState<BuildReport> {
                       ),
                     )
                   else ...[
-                    // Dynamic Metrics Cards Grid
                     GridView.count(
                       crossAxisCount: 2,
                       shrinkWrap: true,
@@ -419,57 +376,66 @@ class _BuildReportState extends ConsumerState<BuildReport> {
                         _buildDynamicReportCard(
                           title: 'Blood Pressure',
                           icon: Icons.favorite,
-                          color: Colors.red,
-                          count: '$_bpCount logs',
-                          metricAvg: _bpAverage,
-                          status: _bpStatus,
+                          color: bpColor,
+                          count: '${s?.bpCount ?? 0} logs',
+                          metricAvg: bpAvg,
+                          status: bpStat,
                         ),
                         _buildDynamicReportCard(
-                          title: 'Blood Sugar',
+                          title: gIsFasting ? 'Fasting Glucose' : 'Blood Glucose',
                           icon: Icons.water_drop,
-                          color: Colors.orange,
-                          count: '$_sugarCount logs',
-                          metricAvg: _sugarAverage,
-                          status: _sugarStatus,
+                          color: sugarColor,
+                          count: '${s?.glucoseCount ?? 0} logs',
+                          metricAvg: sugarAvg,
+                          status: sugarStat,
                         ),
                         _buildDynamicReportCard(
                           title: 'Physical Activity',
                           icon: Icons.directions_run,
-                          color: Colors.blue,
-                          count: '$_activityCount logs',
-                          metricAvg: '$_totalActivityMins min',
-                          status: '$_totalCaloriesBurned kcal',
+                          color: actOnTarget ? Colors.green : Colors.blue,
+                          count: '${s?.activityCount ?? 0} sessions',
+                          metricAvg: '$actMins min',
+                          status: 'Target: ${whoTarget.round()} min',
                         ),
                         _buildDynamicReportCard(
-                          title: 'Food Intake',
+                          title: 'Food & Portions',
                           icon: Icons.restaurant,
                           color: Colors.green,
-                          count: '$_foodCount logs',
-                          metricAvg: '$_totalCaloriesIntake kcal',
-                          status: 'Logged Meals',
+                          count: '${s?.foodCount ?? 0} meals',
+                          metricAvg: s?.dietCompliance == null
+                              ? '--'
+                              : '${(s!.dietCompliance! * 100).round()}%',
+                          status: portionSummary,
                         ),
                         _buildDynamicReportCard(
                           title: 'Medications',
                           icon: Icons.medical_services,
                           color: Colors.purple,
-                          count: '$_medIntakeCount doses',
-                          metricAvg: 'Taken',
-                          status: 'Prescriptions',
+                          count: '${s?.dosesTaken ?? 0} doses',
+                          metricAvg: !(s?.medicationApplicable ?? false)
+                              ? 'N/A'
+                              : '${((s!.medicationAdherence ?? 0) * 100).round()}%',
+                          status: !(s?.medicationApplicable ?? false)
+                              ? 'No active Rx'
+                              : '${s!.activePrescriptionCount} active Rx',
                         ),
                         _buildDynamicReportCard(
                           title: 'Body & Symptoms',
                           icon: Icons.monitor_weight,
                           color: Colors.teal,
-                          count: '$_bmiCount measurements',
-                          metricAvg: 'BMI: $_latestBmi',
-                          status: '$_symptomCount symptom(s)',
+                          count: '${s?.bmiCount ?? 0} BMI logs',
+                          metricAvg: s?.latestBmi == null
+                              ? 'BMI: --'
+                              : 'BMI: ${s!.latestBmi!.toStringAsFixed(1)}',
+                          status: '${s?.symptomCount ?? 0} symptom(s)',
                         ),
                       ],
                     ),
-
-                    const SizedBox(height: 20),
-
-                    // Detailed Vitals & Insights Summary Container
+                    if ((s?.glucoseTrend.length ?? 0) >= 2) ...[
+                      const SizedBox(height: 16),
+                      _buildGlucoseTrendCard(s!.glucoseTrend),
+                    ],
+                    const SizedBox(height: 16),
                     Container(
                       padding: const EdgeInsets.all(16),
                       decoration: BoxDecoration(
@@ -477,7 +443,7 @@ class _BuildReportState extends ConsumerState<BuildReport> {
                         borderRadius: BorderRadius.circular(16),
                         boxShadow: [
                           BoxShadow(
-                            color: Colors.grey.withOpacity(0.06),
+                            color: Colors.grey.withValues(alpha: 0.06),
                             blurRadius: 6,
                             offset: const Offset(0, 2),
                           ),
@@ -486,12 +452,13 @@ class _BuildReportState extends ConsumerState<BuildReport> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Row(
-                            children: const [
-                              Icon(Icons.insights, color: Color(0xFF2E7D32), size: 20),
+                          const Row(
+                            children: [
+                              Icon(Icons.insights,
+                                  color: Color(0xFF2E7D32), size: 20),
                               SizedBox(width: 8),
                               Text(
-                                'Health Status & Clinical Summary',
+                                'Clinical Summary',
                                 style: TextStyle(
                                   fontSize: 16,
                                   fontWeight: FontWeight.bold,
@@ -502,46 +469,103 @@ class _BuildReportState extends ConsumerState<BuildReport> {
                           ),
                           const Divider(height: 20),
                           _buildDetailRow(
-                            'Blood Pressure Status',
-                            _bpCount > 0 ? 'Avg $_bpAverage mmHg ($_bpStatus)' : 'No readings in period',
-                            _bpStatus == 'Normal' ? Colors.green : (_bpStatus == 'High' ? Colors.red : Colors.grey),
+                            'Control Score / CDRI',
+                            (s == null || s.insufficientData)
+                                ? 'Insufficient core vitals'
+                                : '${s.controlScore}/100 (CDRI ${s.cdriScore!.toStringAsFixed(2)} — ${s.riskLevel})',
+                            (s == null || s.insufficientData)
+                                ? Colors.grey
+                                : (s.riskLevel == 'Low'
+                                    ? Colors.green
+                                    : (s.riskLevel == 'Moderate'
+                                        ? Colors.orange
+                                        : Colors.red)),
+                          ),
+                          const SizedBox(height: 10),
+                          _buildDetailRow(
+                            'HbA1c (90-day lookback)',
+                            s?.latestHba1c == null
+                                ? 'Not recorded'
+                                : '${s!.latestHba1c!.toStringAsFixed(1)}% (Target <7.0%)',
+                            s?.latestHba1c == null
+                                ? Colors.grey
+                                : (s!.latestHba1c! < 7.0
+                                    ? Colors.green
+                                    : (s.latestHba1c! < 8.0
+                                        ? Colors.orange
+                                        : Colors.red)),
+                          ),
+                          const SizedBox(height: 10),
+                          _buildDetailRow(
+                            'Blood Pressure',
+                            (s?.bpCount ?? 0) > 0
+                                ? 'Avg $bpAvg mmHg ($bpStat)'
+                                : 'No readings in period',
+                            bpColor,
                           ),
                           const SizedBox(height: 10),
                           _buildDetailRow(
                             'Glucose Control',
-                            _sugarCount > 0 ? 'Avg $_sugarAverage ($_sugarStatus)' : 'No readings in period',
-                            _sugarStatus == 'Normal' ? Colors.green : (_sugarStatus == 'Elevated' ? Colors.orange : Colors.grey),
+                            (s?.glucoseCount ?? 0) > 0
+                                ? 'Avg $sugarAvg ($sugarStat)'
+                                : 'No readings in period',
+                            sugarColor,
                           ),
                           const SizedBox(height: 10),
                           _buildDetailRow(
-                            'Exercise Compliance',
-                            _totalActivityMins >= 150 ? 'On Target ($_totalActivityMins mins)' : '$_totalActivityMins mins logged',
-                            _totalActivityMins >= 150 ? Colors.green : Colors.orange,
+                            'Exercise (WHO Scaled)',
+                            '$actMins / ${whoTarget.round()} min',
+                            actOnTarget ? Colors.green : Colors.orange,
                           ),
                           const SizedBox(height: 10),
                           _buildDetailRow(
                             'Medication Adherence',
-                            '$_medIntakeCount dose(s) recorded in range',
-                            _medIntakeCount > 0 ? Colors.green : Colors.grey,
+                            !(s?.medicationApplicable ?? false)
+                                ? 'Not Applicable (No active Rx)'
+                                : '${s!.dosesTaken}/${s.expectedDoses} doses (${((s.medicationAdherence ?? 0) * 100).round()}%)',
+                            !(s?.medicationApplicable ?? false)
+                                ? Colors.blueGrey
+                                : ((s!.medicationAdherence ?? 0) >= 0.85
+                                    ? Colors.green
+                                    : Colors.orange),
                           ),
                           const SizedBox(height: 16),
-                          Container(
-                            padding: const EdgeInsets.all(12),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFFE8F5E9),
-                              borderRadius: BorderRadius.circular(12),
+                          InkWell(
+                            onTap: () => Navigator.pushNamed(
+                              context,
+                              '/AIRecommendations',
                             ),
-                            child: Row(
-                              children: const [
-                                Icon(Icons.lightbulb_outline, color: Color(0xFF1B5E20), size: 20),
-                                SizedBox(width: 8),
-                                Expanded(
-                                  child: Text(
-                                    "Tap 'AI Recommendations' on Dashboard for real-time intelligent analysis based on these logs.",
-                                    style: TextStyle(fontSize: 12, color: Color(0xFF1B5E20)),
+                            borderRadius: BorderRadius.circular(12),
+                            child: Container(
+                              padding: const EdgeInsets.all(12),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFE8F5E9),
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: const Row(
+                                children: [
+                                  Icon(
+                                    Icons.auto_awesome,
+                                    color: Color(0xFF1B5E20),
+                                    size: 20,
                                   ),
-                                ),
-                              ],
+                                  SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      'Tap to open DiaCare AI Health Coach for personalized insights over this period.',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: Color(0xFF1B5E20),
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                  Icon(
+                                    Icons.chevron_right,
+                                    color: Color(0xFF1B5E20),
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
                         ],
@@ -562,13 +586,103 @@ class _BuildReportState extends ConsumerState<BuildReport> {
     );
   }
 
+  Widget _buildGlucoseTrendCard(List<GlucosePoint> points) {
+    final spots = List.generate(
+      points.length,
+      (i) => FlSpot(i.toDouble(), points[i].mgDl),
+    );
+    final maxY = points.fold<double>(
+      180.0,
+      (m, p) => p.mgDl > m ? p.mgDl : m,
+    );
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.grey.withValues(alpha: 0.06),
+            blurRadius: 6,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Row(
+            children: [
+              Icon(Icons.show_chart, color: Color(0xFF2E7D32), size: 20),
+              SizedBox(width: 8),
+              Text(
+                'Blood Glucose Trend (mg/dL)',
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.bold,
+                  color: Colors.black87,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          SizedBox(
+            height: 160,
+            child: LineChart(
+              LineChartData(
+                minY: 40,
+                maxY: (maxY + 20).ceilToDouble(),
+                gridData: FlGridData(
+                  show: true,
+                  drawVerticalLine: false,
+                  getDrawingHorizontalLine: (_) => FlLine(
+                    color: Colors.grey.withValues(alpha: 0.2),
+                    strokeWidth: 1,
+                  ),
+                ),
+                titlesData: const FlTitlesData(
+                  rightTitles:
+                      AxisTitles(sideTitles: SideTitles(showTitles: false)),
+                  topTitles:
+                      AxisTitles(sideTitles: SideTitles(showTitles: false)),
+                  bottomTitles:
+                      AxisTitles(sideTitles: SideTitles(showTitles: false)),
+                ),
+                borderData: FlBorderData(show: false),
+                lineBarsData: [
+                  LineChartBarData(
+                    spots: spots,
+                    isCurved: true,
+                    color: const Color(0xFF2E7D32),
+                    barWidth: 3,
+                    dotData: const FlDotData(show: true),
+                    belowBarData: BarAreaData(
+                      show: true,
+                      color: const Color(0xFF4CAF50).withValues(alpha: 0.12),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildPresetChip(String label, int days) {
-    final isSelected = _selectedDateRange != null &&
-        DateTime.now().difference(_selectedDateRange!.start).inDays >= days - 1 &&
-        DateTime.now().difference(_selectedDateRange!.start).inDays <= days + 1;
+    final currentDays =
+        _selectedDateRange.end.difference(_selectedDateRange.start).inDays + 1;
+    final isSelected = currentDays == days;
 
     return ChoiceChip(
-      label: Text(label, style: TextStyle(fontSize: 12, color: isSelected ? Colors.white : Colors.black87)),
+      label: Text(
+        label,
+        style: TextStyle(
+          fontSize: 12,
+          color: isSelected ? Colors.white : Colors.black87,
+        ),
+      ),
       selected: isSelected,
       selectedColor: const Color(0xFF4CAF50),
       backgroundColor: Colors.grey[200],
@@ -591,7 +705,7 @@ class _BuildReportState extends ConsumerState<BuildReport> {
         borderRadius: BorderRadius.circular(16),
         boxShadow: [
           BoxShadow(
-            color: Colors.grey.withOpacity(0.06),
+            color: Colors.grey.withValues(alpha: 0.06),
             blurRadius: 6,
             offset: const Offset(0, 2),
           ),
@@ -607,7 +721,7 @@ class _BuildReportState extends ConsumerState<BuildReport> {
               Container(
                 padding: const EdgeInsets.all(6),
                 decoration: BoxDecoration(
-                  color: color.withOpacity(0.1),
+                  color: color.withValues(alpha: 0.1),
                   shape: BoxShape.circle,
                 ),
                 child: Icon(icon, size: 20, color: color),
@@ -620,7 +734,11 @@ class _BuildReportState extends ConsumerState<BuildReport> {
                 ),
                 child: Text(
                   count,
-                  style: const TextStyle(fontSize: 10, color: Colors.black54, fontWeight: FontWeight.bold),
+                  style: const TextStyle(
+                    fontSize: 10,
+                    color: Colors.black54,
+                    fontWeight: FontWeight.bold,
+                  ),
                 ),
               ),
             ],
@@ -668,12 +786,23 @@ class _BuildReportState extends ConsumerState<BuildReport> {
         Expanded(
           child: Text(
             label,
-            style: const TextStyle(fontSize: 13, color: Colors.black87, fontWeight: FontWeight.w500),
+            style: const TextStyle(
+              fontSize: 13,
+              color: Colors.black87,
+              fontWeight: FontWeight.w500,
+            ),
           ),
         ),
-        Text(
-          value,
-          style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: statusColor),
+        Flexible(
+          child: Text(
+            value,
+            textAlign: TextAlign.right,
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.bold,
+              color: statusColor,
+            ),
+          ),
         ),
       ],
     );

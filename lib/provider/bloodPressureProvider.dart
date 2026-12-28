@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../database/blood_pressure_dao.dart';
 import '../models/local_blood_pressure.dart';
-import '../widgets/components.dart';
 
 final bloodPressureProvider =
     StateNotifierProvider<BloodPressureNotifier, List<LocalBloodPressure>>((

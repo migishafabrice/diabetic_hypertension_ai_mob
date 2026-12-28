@@ -1,4 +1,3 @@
-
 import 'package:sqflite/sqflite.dart';
 import '../models/local_symptom.dart';
 import 'localDatabaseService.dart';
@@ -8,8 +7,12 @@ class SymptomDao {
 
   Future<int> insertSymptom(LocalSymptom symptom) async {
     final db = await _dbService.database;
-    return await db.insert('symptoms', symptom.toMap(),
-        conflictAlgorithm: ConflictAlgorithm.replace);
+    final data = Map<String, dynamic>.from(symptom.toMap())..remove('id');
+    return await db.insert(
+      'symptoms',
+      data,
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
   }
 
   Future<List<LocalSymptom>> getAllSymptomsForUser(int userid) async {
@@ -18,17 +21,24 @@ class SymptomDao {
       'symptoms',
       where: 'userid = ? AND sync_status != ?',
       whereArgs: [userid, 2],
-      orderBy: 'recorded_date DESC, recorded_time DESC',
+      orderBy: 'recorded_date DESC, recorded_time DESC, id DESC',
     );
     return List.generate(maps.length, (i) => LocalSymptom.fromMap(maps[i]));
   }
 
-  Future<int> updateSymptom(LocalSymptom symptom) async {
+  Future<int> updateSymptom(
+    LocalSymptom symptom, {
+    bool preserveSyncStatus = false,
+  }) async {
     final db = await _dbService.database;
-    final updatedSymptom = symptom.copyWith(syncStatus: 0);
+    final updated = symptom.copyWith(
+      syncStatus: preserveSyncStatus ? symptom.syncStatus : 0,
+      updatedAt: DateTime.now().toUtc().toIso8601String(),
+    );
+    final data = Map<String, dynamic>.from(updated.toMap())..remove('id');
     return await db.update(
       'symptoms',
-      updatedSymptom.toMap(),
+      data,
       where: 'id = ?',
       whereArgs: [symptom.id],
     );
@@ -38,19 +48,83 @@ class SymptomDao {
     final db = await _dbService.database;
     return await db.update(
       'symptoms',
-      {'sync_status': 2},
+      {'sync_status': 2, 'updated_at': DateTime.now().toUtc().toIso8601String()},
       where: 'id = ?',
       whereArgs: [id],
     );
   }
 
-  Future<List<LocalSymptom>> getUnsyncedSymptoms() async {
+  Future<List<LocalSymptom>> getUnsyncedSymptoms(int userId) async {
     final db = await _dbService.database;
     final List<Map<String, dynamic>> maps = await db.query(
       'symptoms',
-      where: 'sync_status IN (?, ?)',
-      whereArgs: [0, 2],
+      where: 'userid = ? AND sync_status IN (?, ?)',
+      whereArgs: [userId, 0, 2],
     );
     return List.generate(maps.length, (i) => LocalSymptom.fromMap(maps[i]));
+  }
+
+  Future<void> upsertFromServer(
+    LocalSymptom serverItem, {
+    bool isDeleted = false,
+  }) async {
+    final db = await _dbService.database;
+    final existing = await db.query(
+      'symptoms',
+      where: 'userid = ? AND (record_uuid = ? OR (cloud_id IS NOT NULL AND cloud_id = ?))',
+      whereArgs: [serverItem.userid, serverItem.recordUuid, serverItem.cloudId ?? -1],
+      limit: 1,
+    );
+
+    if (isDeleted) {
+      if (existing.isNotEmpty) {
+        await db.delete('symptoms', where: 'id = ?', whereArgs: [existing.first['id']]);
+      }
+      return;
+    }
+
+    final data = Map<String, dynamic>.from(serverItem.copyWith(syncStatus: 1).toMap())
+      ..remove('id');
+    if (existing.isNotEmpty) {
+      if ((existing.first['sync_status'] as num?)?.toInt() == 2) return;
+      await db.update('symptoms', data, where: 'id = ?', whereArgs: [existing.first['id']]);
+    } else {
+      await db.insert('symptoms', data, conflictAlgorithm: ConflictAlgorithm.replace);
+    }
+  }
+
+  Future<void> markSynced(int userId, Iterable<int> localIds, Iterable<String> uuids) async {
+    final db = await _dbService.database;
+    final batch = db.batch();
+    for (final id in localIds) {
+      batch.update(
+        'symptoms',
+        {'sync_status': 1},
+        where: 'userid = ? AND id = ? AND sync_status = 0',
+        whereArgs: [userId, id],
+      );
+    }
+    for (final u in uuids) {
+      batch.update(
+        'symptoms',
+        {'sync_status': 1},
+        where: 'userid = ? AND record_uuid = ? AND sync_status = 0',
+        whereArgs: [userId, u],
+      );
+    }
+    await batch.commit(noResult: true);
+  }
+
+  Future<void> purgeDeleted(int userId, Iterable<int> localIds) async {
+    final db = await _dbService.database;
+    final batch = db.batch();
+    for (final id in localIds) {
+      batch.delete(
+        'symptoms',
+        where: 'userid = ? AND id = ? AND sync_status = 2',
+        whereArgs: [userId, id],
+      );
+    }
+    await batch.commit(noResult: true);
   }
 }

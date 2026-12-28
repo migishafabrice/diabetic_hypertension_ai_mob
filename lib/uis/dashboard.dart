@@ -1,18 +1,15 @@
-import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:fl_chart/fl_chart.dart';
-import 'package:diacare/database/blood_pressure_dao.dart';
-import 'package:diacare/database/blood_sugar_dao.dart';
-import 'package:diacare/database/body_measurement_dao.dart';
-import 'package:diacare/database/food_intake_dao.dart';
-import 'package:diacare/database/medication_intake_dao.dart';
-import 'package:diacare/database/physical_activity_dao.dart';
-import 'package:diacare/services/health_data_aggregator.dart';
+import 'dart:io' show Platform;
+
+import 'package:diacare/provider/authProvider.dart';
+import 'package:diacare/provider/syncProvider.dart';
+import 'package:diacare/services/clinical_scoring_service.dart';
 import 'package:diacare/widgets/app_bottom_nav.dart';
 import 'package:diacare/widgets/components.dart';
 import 'package:diacare/widgets/profile_icon.dart';
-import 'package:diacare/provider/authProvider.dart';
-import 'package:diacare/provider/syncProvider.dart';
+import 'package:fl_chart/fl_chart.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 class Dashboard extends ConsumerStatefulWidget {
   final Map<String, dynamic> userData;
@@ -23,37 +20,11 @@ class Dashboard extends ConsumerStatefulWidget {
 
 class _DashboardState extends ConsumerState<Dashboard> {
   int _selectedIndex = 0;
-  final HealthDataAggregator _aggregator = HealthDataAggregator();
-  final BloodPressureDao _bloodPressureDao = BloodPressureDao();
-  final BloodSugarDao _bloodSugarDao = BloodSugarDao();
-  final BodyMeasurementDao _bodyMeasurementDao = BodyMeasurementDao();
-  final FoodIntakeDao _foodIntakeDao = FoodIntakeDao();
-  final PhysicalActivityDao _physicalActivityDao = PhysicalActivityDao();
-  final MedicationIntakeDao _medicationIntakeDao = MedicationIntakeDao();
-
   bool _isIndicatorsLoading = true;
-  double? _fastingGlucose;
-  double? _randomGlucose;
-  double? _hba1c;
-  double? _avgGlucose7d;
-  int? _systolic;
-  int? _diastolic;
-  double? _avgSystolic7d;
-  double? _avgDiastolic7d;
-  double? _bmi;
-  double? _medicationAdherenceRate7d;
-  int? _activityMinutes7d;
-  double? _dietLoggingRate7d;
-  bool _hasNoData = false;
-  int _riskScore = 0;
-  String _riskLevel = 'Unknown';
-  DateTime? _lastRecordedAt;
-  List<Map<String, dynamic>> _symptoms = const [];
+  ClinicalSummary? _summary;
 
   void _onTabTapped(int index) {
-    setState(() {
-      _selectedIndex = index;
-    });
+    setState(() => _selectedIndex = index);
     dashboardWidget(context, index);
   }
 
@@ -66,330 +37,64 @@ class _DashboardState extends ConsumerState<Dashboard> {
   Future<void> _loadIndicators() async {
     final user = ref.read(authProvider);
     if (user == null || user.id == null) {
-      if (mounted) {
-        setState(() {
-          _isIndicatorsLoading = false;
-        });
-      }
+      if (mounted) setState(() => _isIndicatorsLoading = false);
       return;
     }
 
-    final request = await _aggregator.buildRequest(user);
-    final monitoring = request.monitoring;
-    final bpHistory = await _bloodPressureDao.getAllBloodPressureForUser(
-      user.id!,
-    );
-    final sugarHistory = await _bloodSugarDao.getAllBloodSugarForUser(user.id!);
-
-    final bp = monitoring['bloodPressure'];
-    int? systolic;
-    int? diastolic;
-    if (bp is Map) {
-      final bpMap = Map<String, dynamic>.from(bp);
-      final rawSys = bpMap['systolic'];
-      final rawDia = bpMap['diastolic'];
-      systolic = rawSys is num ? rawSys.toInt() : int.tryParse('$rawSys');
-      diastolic = rawDia is num ? rawDia.toInt() : int.tryParse('$rawDia');
-    }
-
-    final symptoms = monitoring['symptoms'];
-    final latestSymptoms = symptoms is List
-        ? symptoms
-              .whereType<Map>()
-              .map((e) => Map<String, dynamic>.from(e))
-              .toList()
-        : <Map<String, dynamic>>[];
-
-    final recordedAtRaw = monitoring['recordedAt']?.toString();
-    final recordedAt = recordedAtRaw == null
-        ? null
-        : DateTime.tryParse(recordedAtRaw);
-
-    final medicationIntake = await _medicationIntakeDao.getAllIntakeForUser(
-      user.id!,
-    );
-    final foodIntake = await _foodIntakeDao.getAllFoodForUser(user.id!);
-    final activity = await _physicalActivityDao.getAllActivityForUser(user.id!);
-    final activityMinutes7d = activity
-        .where((record) => _isWithinLastDays(record.exerciseDate, 7))
-        .fold<int>(0, (sum, record) => sum + record.durationMinutes);
-    final measurements = await _bodyMeasurementDao.getMeasurementsByUserId(
-      user.id!,
-    );
-
-    final bmi = measurements.isNotEmpty ? measurements.first.bmi : null;
-    final fasting = monitoring['fastingGlucose'];
-    final random = monitoring['randomGlucose'];
-    final hba1c = monitoring['hba1c'];
-
-    final systolic7d = bpHistory
-        .where((record) => _isWithinLastDays(record.dateTakenOn, 7))
-        .map((record) => record.systolic)
-        .toList();
-    final diastolic7d = bpHistory
-        .where((record) => _isWithinLastDays(record.dateTakenOn, 7))
-        .map((record) => record.diastolic)
-        .toList();
-    final avgSystolic7d = _averageInt(systolic7d);
-    final avgDiastolic7d = _averageInt(diastolic7d);
-
-    final glucose7d = sugarHistory
-        .where((record) => _isWithinLastDays(record.dateTakenOn, 7))
-        .where((record) => !_isHbA1cMeasurement(record.typeMeasurement))
-        .map((record) => record.level)
-        .toList();
-    final avgGlucose7d = _averageDouble(glucose7d);
-
-    final hba1c7d = sugarHistory
-        .where((record) => _isWithinLastDays(record.dateTakenOn, 30))
-        .where((record) => _isHbA1cMeasurement(record.typeMeasurement))
-        .map((record) => record.level)
-        .toList();
-    final avgHba1c7d = _averageDouble(hba1c7d);
-
-    final daysMedicationTaken7d = medicationIntake
-        .where((record) => _isWithinLastDays(record.intakeDate, 7))
-        .map((record) => record.intakeDate)
-        .whereType<String>()
-        .toSet();
-    final medicationAdherenceRate7d = daysMedicationTaken7d.isEmpty
-        ? 0.0
-        : (daysMedicationTaken7d.length / 7).clamp(0.0, 1.0);
-
-    final daysDietLogged7d = foodIntake
-        .where((record) => _isWithinLastDays(record.intakeDate, 7))
-        .map((record) => record.intakeDate)
-        .whereType<String>()
-        .toSet();
-    final dietLoggingRate7d = daysDietLogged7d.isEmpty
-        ? 0.0
-        : (daysDietLogged7d.length / 7).clamp(0.0, 1.0);
-
-    final bool hasNoData = bpHistory.isEmpty &&
-        sugarHistory.isEmpty &&
-        medicationIntake.isEmpty &&
-        foodIntake.isEmpty &&
-        activity.isEmpty &&
-        measurements.isEmpty &&
-        latestSymptoms.isEmpty;
-
-    final riskScore = hasNoData
-        ? 0
-        : _computeRiskScore(
-            fastingGlucose:
-                avgGlucose7d ?? (fasting is num ? fasting.toDouble() : null),
-            randomGlucose: random is num ? random.toDouble() : null,
-            hba1c: avgHba1c7d ?? (hba1c is num ? hba1c.toDouble() : null),
-            systolic: avgSystolic7d?.round() ?? systolic,
-            diastolic: avgDiastolic7d?.round() ?? diastolic,
-            bmi: bmi,
-            medicationAdherenceRate7d: medicationAdherenceRate7d,
-            activityMinutes7d: activityMinutes7d,
-            dietLoggingRate7d: dietLoggingRate7d,
-            symptoms: latestSymptoms,
-          );
-    final riskLevel = hasNoData ? 'No Data Available' : _riskLevelForScore(riskScore);
-
-    if (!mounted) return;
-    setState(() {
-      _hasNoData = hasNoData;
-      _fastingGlucose = fasting is num ? fasting.toDouble() : null;
-      _randomGlucose = random is num ? random.toDouble() : null;
-      _hba1c = hba1c is num ? hba1c.toDouble() : null;
-      _avgGlucose7d = avgGlucose7d;
-      _systolic = systolic;
-      _diastolic = diastolic;
-      _avgSystolic7d = avgSystolic7d;
-      _avgDiastolic7d = avgDiastolic7d;
-      _bmi = bmi;
-      _medicationAdherenceRate7d = medicationAdherenceRate7d;
-      _activityMinutes7d = activityMinutes7d > 0 ? activityMinutes7d : null;
-      _dietLoggingRate7d = dietLoggingRate7d;
-      _riskScore = riskScore;
-      _riskLevel = riskLevel;
-      _lastRecordedAt = recordedAt;
-      _symptoms = latestSymptoms;
-      _isIndicatorsLoading = false;
-    });
-  }
-
-  int _computeRiskScore({
-    required double? fastingGlucose,
-    required double? randomGlucose,
-    required double? hba1c,
-    required int? systolic,
-    required int? diastolic,
-    required double? bmi,
-    required double medicationAdherenceRate7d,
-    required int activityMinutes7d,
-    required double dietLoggingRate7d,
-    required List<Map<String, dynamic>> symptoms,
-  }) {
-    var score = 0;
-
-    if (fastingGlucose != null) {
-      if (fastingGlucose >= 180) {
-        score += 30;
-      } else if (fastingGlucose >= 130) {
-        score += 20;
-      } else if (fastingGlucose < 70) {
-        score += 20;
-      }
-    } else if (randomGlucose != null) {
-      if (randomGlucose >= 250) {
-        score += 30;
-      } else if (randomGlucose >= 180) {
-        score += 20;
-      } else if (randomGlucose < 70) {
-        score += 20;
-      }
-    }
-
-    if (hba1c != null) {
-      if (hba1c >= 9) {
-        score += 25;
-      } else if (hba1c >= 7) {
-        score += 15;
-      }
-    }
-
-    if (systolic != null || diastolic != null) {
-      final sys = systolic ?? 0;
-      final dia = diastolic ?? 0;
-      if (sys >= 160 || dia >= 100) {
-        score += 20;
-      } else if (sys >= 140 || dia >= 90) {
-        score += 15;
-      } else if (sys >= 130 || dia >= 80) {
-        score += 10;
-      }
-    }
-
-    if (bmi != null) {
-      if (bmi >= 35) {
-        score += 20;
-      } else if (bmi >= 30) {
-        score += 15;
-      } else if (bmi >= 25) {
-        score += 10;
-      }
-    }
-
-    if (medicationAdherenceRate7d < 0.5) {
-      score += 12;
-    } else if (medicationAdherenceRate7d < 0.85) {
-      score += 6;
-    }
-
-    if (dietLoggingRate7d < 0.4) {
-      score += 6;
-    } else if (dietLoggingRate7d < 0.7) {
-      score += 3;
-    }
-
-    if (activityMinutes7d < 60) {
-      score += 8;
-    } else if (activityMinutes7d < 150) {
-      score += 4;
-    }
-
-    if (symptoms.isNotEmpty) {
-      score += 10;
-      final severityScore = symptoms.fold<int>(0, (sum, record) {
-        final severity = record['severity']?.toString().toLowerCase() ?? '';
-        if (severity.contains('severe') || severity.contains('high'))
-          return sum + 10;
-        if (severity.contains('moderate') || severity.contains('medium')) {
-          return sum + 6;
-        }
-        return sum + 3;
+    try {
+      final summary = await ClinicalScoringService.buildLocalSummary(user);
+      if (!mounted) return;
+      setState(() {
+        _summary = summary;
+        _isIndicatorsLoading = false;
       });
-      score += severityScore.clamp(0, 15);
+    } catch (e) {
+      debugPrint('Dashboard load error: $e');
+      if (mounted) setState(() => _isIndicatorsLoading = false);
     }
-
-    return score.clamp(0, 100);
   }
 
-  bool _isWithinLastDays(String? dateString, int days) {
-    if (dateString == null || dateString.trim().isEmpty) return false;
-    final date = DateTime.tryParse(dateString.trim());
-    if (date == null) return false;
-    final now = DateTime.now();
-    final start = DateTime(
-      now.year,
-      now.month,
-      now.day,
-    ).subtract(Duration(days: days - 1));
-    final normalized = DateTime(date.year, date.month, date.day);
-    return !normalized.isBefore(start);
-  }
-
-  bool _isHbA1cMeasurement(String? type) {
-    final lower = (type ?? '').toLowerCase();
-    return lower.contains('hba1c') ||
-        lower.contains('h1ac') ||
-        lower.contains('hba1');
-  }
-
-  double? _averageInt(List<int> values) {
-    if (values.isEmpty) return null;
-    final sum = values.fold<int>(0, (a, b) => a + b);
-    return sum / values.length;
-  }
-
-  double? _averageDouble(List<double> values) {
-    if (values.isEmpty) return null;
-    final sum = values.fold<double>(0, (a, b) => a + b);
-    return sum / values.length;
-  }
-
-  String _riskLevelForScore(int score) {
-    if (score < 30) return 'Low';
-    if (score < 60) return 'Moderate';
-    return 'High';
-  }
-
-  Color _riskColorForLevel(String level) {
-    if (level.toLowerCase().contains('no data')) {
-      return Colors.blueGrey;
-    }
+  Color _colorForRiskLevel(String level) {
     switch (level.toLowerCase()) {
       case 'low':
-        return Colors.green;
+        return const Color(0xFF2E7D32);
       case 'moderate':
-        return Colors.orange;
+        return Colors.orange[800]!;
       case 'high':
-        return Colors.red;
+        return Colors.red[700]!;
       default:
-        return const Color(0xFF4CAF50);
+        return Colors.blueGrey[700]!;
     }
   }
 
-  String _riskMessageForLevel(String level) {
-    if (level.toLowerCase().contains('no data')) {
-      return "No health records found in the database. Log your blood sugar, blood pressure, food, or activity to view your risk assessment.";
-    }
-    switch (level.toLowerCase()) {
-      case 'low':
-        return "Great direction. Maintain your routines and keep logging your indicators.";
-      case 'moderate':
-        return "You're doing okay. Focus on improving the indicators that are above target.";
-      case 'high':
-        return "Some indicators look concerning. Consider discussing your results with a clinician.";
-      default:
-        return "Keep logging your indicators to understand your trends.";
+  Color _colorForControlScore(int? score, bool hasRedFlags) {
+    if (score == null) return Colors.blueGrey[700]!;
+    if (hasRedFlags || score < 46) return Colors.red[700]!;
+    if (score < 70) return Colors.orange[800]!;
+    if (score < 85) return Colors.green[700]!;
+    return const Color(0xFF2E7D32);
+  }
+
+  bool get _isDesktopDevice {
+    final width = MediaQuery.of(context).size.width;
+    if (width >= 768) return true;
+    if (kIsWeb) return false;
+    try {
+      return Platform.isWindows || Platform.isMacOS || Platform.isLinux;
+    } catch (_) {
+      return false;
     }
   }
 
   void _showSyncErrorSnackBar(String? errorMessage) {
     final reason = (errorMessage != null && errorMessage.trim().isNotEmpty)
         ? errorMessage
-        : "Server unreachable or network error";
+        : 'Server unreachable or network error';
 
     ScaffoldMessenger.of(context).hideCurrentSnackBar();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        duration: const Duration(days: 365),
+        duration: const Duration(seconds: 5),
         behavior: SnackBarBehavior.floating,
         margin: const EdgeInsets.only(bottom: 76, left: 16, right: 16),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
@@ -404,7 +109,7 @@ class _DashboardState extends ConsumerState<Dashboard> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   const Text(
-                    "Sync Failed",
+                    'Sync Failed',
                     style: TextStyle(
                       fontWeight: FontWeight.bold,
                       fontSize: 13,
@@ -413,7 +118,7 @@ class _DashboardState extends ConsumerState<Dashboard> {
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    "Reason: $reason",
+                    reason,
                     style: const TextStyle(fontSize: 11, color: Colors.white70),
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
@@ -424,7 +129,10 @@ class _DashboardState extends ConsumerState<Dashboard> {
             const SizedBox(width: 8),
             TextButton(
               style: TextButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 4,
+                ),
                 minimumSize: Size.zero,
                 tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 backgroundColor: Colors.white.withOpacity(0.2),
@@ -434,23 +142,13 @@ class _DashboardState extends ConsumerState<Dashboard> {
                 _syncData();
               },
               child: const Text(
-                "RETRY",
+                'RETRY',
                 style: TextStyle(
                   color: Colors.yellowAccent,
                   fontWeight: FontWeight.bold,
                   fontSize: 12,
                 ),
               ),
-            ),
-            const SizedBox(width: 4),
-            IconButton(
-              constraints: const BoxConstraints(),
-              padding: const EdgeInsets.all(4),
-              icon: const Icon(Icons.close, color: Colors.white70, size: 18),
-              onPressed: () {
-                ScaffoldMessenger.of(context).hideCurrentSnackBar();
-              },
-              tooltip: "Close",
             ),
           ],
         ),
@@ -463,100 +161,31 @@ class _DashboardState extends ConsumerState<Dashboard> {
     if (user == null || user.id == null) return;
 
     ScaffoldMessenger.of(context).hideCurrentSnackBar();
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        behavior: SnackBarBehavior.floating,
-        margin: const EdgeInsets.only(bottom: 76, left: 16, right: 16),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        backgroundColor: const Color(0xFF2E7D32),
-        duration: const Duration(seconds: 2),
-        content: Row(
-          children: const [
-            SizedBox(
-              width: 16,
-              height: 16,
-              child: CircularProgressIndicator(
-                color: Colors.yellowAccent,
-                strokeWidth: 2,
-              ),
-            ),
-            SizedBox(width: 10),
-            Text(
-              "Syncing local health data in background...",
-              style: TextStyle(fontSize: 12, color: Colors.white),
-            ),
-          ],
-        ),
-      ),
-    );
-
     await ref.read(syncProvider.notifier).syncNow(user.id!);
+    if (!mounted) return;
 
+    await _loadIndicators();
     if (!mounted) return;
 
     final currentSync = ref.read(syncProvider);
-    ScaffoldMessenger.of(context).hideCurrentSnackBar();
-
     if (currentSync.status == SyncStatus.error) {
       _showSyncErrorSnackBar(currentSync.errorMessage);
-    } else if (currentSync.status == SyncStatus.success) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          behavior: SnackBarBehavior.floating,
-          margin: const EdgeInsets.only(bottom: 76, left: 16, right: 16),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-          backgroundColor: const Color(0xFF1B5E20),
-          duration: const Duration(seconds: 5),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: const [
-                  Icon(Icons.cloud_done, color: Colors.white, size: 20),
-                  SizedBox(width: 8),
-                  Text(
-                    "Cloud Backup & Sync Complete",
-                    style: TextStyle(
-                      fontWeight: FontWeight.bold,
-                      fontSize: 13,
-                      color: Colors.white,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 4),
-              const Text(
-                "All your local vitals are securely backed up. Next Steps: View your refreshed 'AI Recommendations' or 'Health Analysis' for updated insights!",
-                style: TextStyle(fontSize: 11, color: Colors.white),
-              ),
-            ],
-          ),
-          action: SnackBarAction(
-            label: "VIEW AI",
-            textColor: Colors.yellowAccent,
-            onPressed: () {
-              Navigator.pushNamed(context, '/AIRecommendations');
-            },
-          ),
-        ),
+    } else if (currentSync.status == SyncStatus.success && _isDesktopDevice) {
+      showErrorSnackBar(
+        context,
+        'Cloud backup & sync complete.',
+        Icons.cloud_done,
+        const Color(0xFF1B5E20),
       );
     }
   }
 
   String _formatLastSync(DateTime time) {
-    final now = DateTime.now();
-    final difference = now.difference(time);
-
-    if (difference.inSeconds < 60) {
-      return "just now";
-    } else if (difference.inMinutes < 60) {
-      return "${difference.inMinutes}m ago";
-    } else if (difference.inHours < 24) {
-      return "${difference.inHours}h ago";
-    } else {
-      return "${difference.inDays}d ago";
-    }
+    final diff = DateTime.now().difference(time);
+    if (diff.inSeconds < 60) return 'just now';
+    if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
+    if (diff.inHours < 24) return '${diff.inHours}h ago';
+    return '${diff.inDays}d ago';
   }
 
   @override
@@ -568,15 +197,16 @@ class _DashboardState extends ConsumerState<Dashboard> {
       if (next.status == SyncStatus.error &&
           previous?.status != SyncStatus.error) {
         _showSyncErrorSnackBar(next.errorMessage);
+      } else if (next.status == SyncStatus.success &&
+          previous?.status != SyncStatus.success) {
+        _loadIndicators();
       }
     });
 
     return Focus(
       autofocus: true,
       onFocusChange: (hasFocus) {
-        if (hasFocus) {
-          _loadIndicators();
-        }
+        if (hasFocus) _loadIndicators();
       },
       child: Scaffold(
         backgroundColor: const Color(0xFFF5F5F5),
@@ -608,7 +238,7 @@ class _DashboardState extends ConsumerState<Dashboard> {
                     children: [
                       const Flexible(
                         child: Text(
-                          "DiaCare Dashboard",
+                          'DiaCare Dashboard',
                           style: TextStyle(
                             fontSize: 24,
                             fontWeight: FontWeight.bold,
@@ -621,12 +251,12 @@ class _DashboardState extends ConsumerState<Dashboard> {
                           const ProfileIcon(),
                           IconButton(
                             tooltip: syncState.status == SyncStatus.syncing
-                                ? "Syncing in background..."
+                                ? 'Syncing...'
                                 : syncState.status == SyncStatus.error
-                                    ? "Sync failed: ${syncState.errorMessage ?? 'Offline'}. Tap to retry."
-                                    : syncState.status == SyncStatus.success
-                                        ? "Synced with cloud"
-                                        : "Tap to sync with cloud",
+                                ? 'Sync failed: ${syncState.errorMessage ?? 'Offline'}. Tap to retry.'
+                                : syncState.status == SyncStatus.success
+                                ? 'Synced with cloud'
+                                : 'Tap to sync with cloud',
                             icon: syncState.status == SyncStatus.syncing
                                 ? const SizedBox(
                                     width: 20,
@@ -637,44 +267,40 @@ class _DashboardState extends ConsumerState<Dashboard> {
                                     ),
                                   )
                                 : syncState.status == SyncStatus.error
-                                    ? const Icon(
-                                        Icons.cloud_off,
-                                        color: Colors.redAccent,
-                                        size: 22,
-                                      )
-                                    : syncState.status == SyncStatus.success
-                                        ? Container(
-                                            padding: const EdgeInsets.all(3),
-                                            decoration: const BoxDecoration(
-                                              color: Colors.white,
-                                              shape: BoxShape.circle,
-                                            ),
-                                            child: const Icon(
-                                              Icons.cloud_done,
-                                              color: Color(0xFF1B5E20),
-                                              size: 18,
-                                            ),
-                                          )
-                                        : const Icon(
-                                            Icons.cloud_sync,
-                                            color: Colors.white,
-                                            size: 22,
-                                          ),
-                            onPressed: () {
-                              _syncData();
-                            },
+                                ? const Icon(
+                                    Icons.cloud_off,
+                                    color: Colors.redAccent,
+                                    size: 22,
+                                  )
+                                : syncState.status == SyncStatus.success
+                                ? Container(
+                                    padding: const EdgeInsets.all(3),
+                                    decoration: const BoxDecoration(
+                                      color: Colors.white,
+                                      shape: BoxShape.circle,
+                                    ),
+                                    child: const Icon(
+                                      Icons.cloud_done,
+                                      color: Color(0xFF1B5E20),
+                                      size: 18,
+                                    ),
+                                  )
+                                : const Icon(
+                                    Icons.cloud_sync,
+                                    color: Colors.white,
+                                    size: 22,
+                                  ),
+                            onPressed: _syncData,
                           ),
                           IconButton(
-                            icon: const Icon(
-                              Icons.logout,
-                              color: Colors.white,
-                            ),
+                            icon: const Icon(Icons.logout, color: Colors.white),
                             onPressed: () async {
                               await ref.read(authProvider.notifier).logout();
                               if (mounted) {
-                                Navigator.pushReplacementNamed(
+                                Navigator.pushNamedAndRemoveUntil(
                                   context,
                                   '/Login',
+                                  (_) => false,
                                 );
                               }
                             },
@@ -685,42 +311,105 @@ class _DashboardState extends ConsumerState<Dashboard> {
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    "Hello, ${user?.nickname ?? 'User'}!",
+                    'Hello, ${user?.nickname ?? 'User'}!',
                     style: const TextStyle(fontSize: 16, color: Colors.white),
                   ),
                 ],
               ),
             ),
             Expanded(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.all(20).copyWith(bottom: 80),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    _buildRiskSection(),
-                    const SizedBox(height: 16),
-                    _buildQuickActions(),
-                    const SizedBox(height: 24),
-                    _buildSectionHeader('Vital Health Indicators', 'Latest Readings', Icons.favorite),
-                    const SizedBox(height: 12),
-                    _buildHealthGrid(),
-                    const SizedBox(height: 24),
-                    _buildSectionHeader('Adherence & Compliance', '7-Day Summary', Icons.fact_check),
-                    const SizedBox(height: 12),
-                    _buildMetricsGrid(),
-                    const SizedBox(height: 24),
-                    _buildWeeklyProgress(),
-                    const SizedBox(height: 24),
-                    _buildDailySummary(),
-                    const SizedBox(height: 24),
-                    _buildCDRIComponents(),
-                  ],
+              child: RefreshIndicator(
+                onRefresh: _loadIndicators,
+                child: SingleChildScrollView(
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  padding: const EdgeInsets.all(20).copyWith(bottom: 80),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if ((_summary?.redFlags.isNotEmpty ?? false)) ...[
+                        _buildSafetyAlertBanner(_summary!.redFlags),
+                        const SizedBox(height: 16),
+                      ],
+                      _buildIndicatorsSummaryCard(),
+                      const SizedBox(height: 16),
+                      _buildQuickActions(),
+                      const SizedBox(height: 24),
+                      _buildSectionHeader(
+                        'Vital Health Indicators',
+                        '7-Day Readings',
+                        Icons.favorite,
+                      ),
+                      const SizedBox(height: 12),
+                      _buildHealthGrid(),
+                      const SizedBox(height: 24),
+                      _buildSectionHeader(
+                        'Adherence & Compliance',
+                        '7-Day Summary',
+                        Icons.fact_check,
+                      ),
+                      const SizedBox(height: 12),
+                      _buildMetricsGrid(),
+                      const SizedBox(height: 24),
+                      _buildWeeklyProgress(),
+                      const SizedBox(height: 24),
+                      _buildDailySummary(),
+                      const SizedBox(height: 24),
+                      _buildCDRIComponents(),
+                    ],
+                  ),
                 ),
               ),
             ),
             _buildBottomNavigation(),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildSafetyAlertBanner(List<String> redFlags) {
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFFEBEE),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFFEF5350), width: 1.4),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Icon(Icons.warning_rounded, color: Color(0xFFC62828), size: 26),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Clinical Safety Alert',
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 14,
+                    color: Color(0xFFB71C1C),
+                  ),
+                ),
+                const SizedBox(height: 4),
+                ...redFlags.map(
+                  (f) => Padding(
+                    padding: const EdgeInsets.only(bottom: 2),
+                    child: Text(
+                      '• $f',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: Color(0xFF7F1D1D),
+                        height: 1.35,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -761,14 +450,27 @@ class _DashboardState extends ConsumerState<Dashboard> {
     );
   }
 
-  Widget _buildRiskSection() {
-    final riskColor = _riskColorForLevel(_riskLevel);
-    final progressValue = _isIndicatorsLoading
-        ? null
-        : (_riskScore.clamp(0, 100) / 100);
-    final lastUpdateLabel = _lastRecordedAt == null
+  Widget _buildIndicatorsSummaryCard() {
+    final s = _summary;
+    final bool noData = s == null || s.insufficientData;
+    final int? controlScore = noData ? null : s.controlScore;
+    final double? cdri = noData ? null : s.cdriScore;
+    final String ratingLabel = noData ? 'No Data Yet' : s.ratingLabel;
+    final String riskLevel = noData ? 'Insufficient Data' : s.riskLevel;
+    final String explanationText = noData
+        ? 'Log at least one blood glucose, HbA1c, or blood pressure reading to compute your DiaCare Control Score.'
+        : s.summaryExplanation;
+
+    final badgeColor = _colorForControlScore(
+      controlScore,
+      s?.redFlags.isNotEmpty ?? false,
+    );
+    final double progressValue = controlScore == null
+        ? 0.0
+        : (controlScore / 100.0).clamp(0.0, 1.0);
+    final lastUpdateLabel = s?.lastRecordedAt == null
         ? 'No recent logs'
-        : _formatLastSync(_lastRecordedAt!);
+        : _formatLastSync(s!.lastRecordedAt!);
 
     return Container(
       padding: const EdgeInsets.all(16),
@@ -777,101 +479,134 @@ class _DashboardState extends ConsumerState<Dashboard> {
         borderRadius: BorderRadius.circular(16),
         boxShadow: [
           BoxShadow(
-            color: Colors.grey.withOpacity(0.1),
+            color: Colors.grey.withOpacity(0.08),
             blurRadius: 8,
             offset: const Offset(0, 2),
           ),
         ],
       ),
-      child: Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  "Your Indicators Summary",
-                  style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
-                    color: Colors.black54,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  _isIndicatorsLoading ? "Loading..." : _riskLevel,
-                  style: TextStyle(
-                    fontSize: 24,
-                    fontWeight: FontWeight.bold,
-                    color: riskColor,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  _isIndicatorsLoading
-                      ? "Reading your latest logs..."
-                      : _riskMessageForLevel(_riskLevel),
-                  style: TextStyle(fontSize: 12, color: Colors.grey[600]),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 16),
-          Stack(
-            alignment: Alignment.center,
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              SizedBox(
-                width: 100,
-                height: 100,
-                child: CircularProgressIndicator(
-                  value: progressValue,
-                  strokeWidth: 12,
-                  backgroundColor: Colors.grey[200],
-                  valueColor: AlwaysStoppedAnimation(riskColor),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Diabetes Control Summary',
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: Colors.black54,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: badgeColor.withOpacity(0.12),
+                            borderRadius: BorderRadius.circular(20),
+                          ),
+                          child: Text(
+                            _isIndicatorsLoading ? 'Loading...' : ratingLabel,
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.bold,
+                              color: badgeColor,
+                            ),
+                          ),
+                        ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.grey[100],
+                            borderRadius: BorderRadius.circular(20),
+                          ),
+                          child: Text(
+                            cdri == null
+                                ? 'CDRI: --'
+                                : 'CDRI: ${cdri.toStringAsFixed(2)} ($riskLevel)',
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: Colors.grey[800],
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
                 ),
               ),
-              Column(
+              const SizedBox(width: 8),
+              Stack(
+                alignment: Alignment.center,
                 children: [
-                  Text(
-                    _isIndicatorsLoading ? "--" : _riskScore.toString(),
-                    style: const TextStyle(
-                      fontSize: 28,
-                      fontWeight: FontWeight.bold,
+                  SizedBox(
+                    width: 72,
+                    height: 72,
+                    child: CircularProgressIndicator(
+                      value: progressValue,
+                      strokeWidth: 8,
+                      backgroundColor: Colors.grey[200],
+                      valueColor: AlwaysStoppedAnimation(badgeColor),
                     ),
                   ),
-                  const Text(
-                    "/100",
-                    style: TextStyle(fontSize: 14, color: Colors.grey),
+                  Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        (_isIndicatorsLoading || controlScore == null)
+                            ? '--'
+                            : '$controlScore',
+                        style: TextStyle(
+                          fontSize: 22,
+                          fontWeight: FontWeight.bold,
+                          color: badgeColor,
+                        ),
+                      ),
+                      const Text(
+                        '/100',
+                        style: TextStyle(fontSize: 11, color: Colors.grey),
+                      ),
+                    ],
                   ),
                 ],
               ),
             ],
           ),
-          const SizedBox(width: 16),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          const SizedBox(height: 12),
+          Text(
+            _isIndicatorsLoading
+                ? 'Reading your latest logs...'
+                : explanationText,
+            style: TextStyle(
+              fontSize: 13,
+              color: Colors.grey[800],
+              height: 1.35,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Row(
             children: [
+              Icon(Icons.schedule, color: Colors.grey[500], size: 14),
+              const SizedBox(width: 4),
               Text(
-                "Last update",
-                style: const TextStyle(fontSize: 12, color: Colors.grey),
-              ),
-              SizedBox(height: 4),
-              Row(
-                children: [
-                  Icon(Icons.schedule, color: Colors.grey, size: 20),
-                  SizedBox(width: 4),
-                  Text(
-                    lastUpdateLabel,
-                    style: const TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                ],
-              ),
-              Text(
-                "based on your logs",
-                style: const TextStyle(fontSize: 10, color: Colors.grey),
+                'Last entry: $lastUpdateLabel',
+                style: TextStyle(fontSize: 11, color: Colors.grey[600]),
               ),
             ],
           ),
@@ -885,12 +620,10 @@ class _DashboardState extends ConsumerState<Dashboard> {
       children: [
         Expanded(
           child: ElevatedButton.icon(
-            onPressed: () {
-              Navigator.pushNamed(context, '/AIRecommendations');
-            },
+            onPressed: () => Navigator.pushNamed(context, '/AIRecommendations'),
             icon: const Icon(Icons.lightbulb_outline, color: Colors.white),
             label: const Text(
-              "AI Recommendations",
+              'AI Coach',
               style: TextStyle(color: Colors.white),
             ),
             style: ElevatedButton.styleFrom(
@@ -906,12 +639,10 @@ class _DashboardState extends ConsumerState<Dashboard> {
         const SizedBox(width: 12),
         Expanded(
           child: ElevatedButton.icon(
-            onPressed: () {
-              Navigator.pushNamed(context, '/HealthAnalysis');
-            },
+            onPressed: () => Navigator.pushNamed(context, '/HealthAnalysis'),
             icon: const Icon(Icons.timeline, color: Colors.white),
             label: const Text(
-              "View Health Analysis",
+              'Health Analysis',
               style: TextStyle(color: Colors.white),
             ),
             style: ElevatedButton.styleFrom(
@@ -929,55 +660,86 @@ class _DashboardState extends ConsumerState<Dashboard> {
   }
 
   Widget _buildHealthGrid() {
-    final bpLabel = (_systolic != null && _diastolic != null)
-        ? '${_systolic!}/${_diastolic!}'
-        : '--';
-    final bpStatus = (_systolic == null || _diastolic == null)
-        ? 'No logs'
-        : (_systolic! >= 140 || _diastolic! >= 90)
-        ? 'High'
-        : (_systolic! >= 130 || _diastolic! >= 80)
-        ? 'Elevated'
-        : 'Normal';
-    final bpColor = (_systolic == null || _diastolic == null)
+    final s = _summary;
+    final pulse = s?.latestPulse;
+    final pulseLabel = pulse == null ? '--' : '$pulse';
+    final pulseStatus = pulse == null
+        ? 'No log'
+        : (pulse < 60
+              ? 'Low (<60)'
+              : (pulse <= 100 ? 'Normal (60-100)' : 'Elevated (>100)'));
+    final pulseColor = pulse == null
         ? Colors.grey
-        : (_systolic! >= 140 || _diastolic! >= 90)
-        ? Colors.red
-        : (_systolic! >= 130 || _diastolic! >= 80)
-        ? Colors.orange
-        : Colors.green;
+        : (pulse >= 60 && pulse <= 100 ? Colors.green : Colors.orange);
 
-    final glucose = _fastingGlucose ?? _randomGlucose;
-    final glucoseUnit = 'mg/dL';
+    final sys = s?.latestSystolic;
+    final dia = s?.latestDiastolic;
+    final bpLabel = (sys != null && dia != null) ? '$sys/$dia' : '--';
+    late String bpStatus;
+    late Color bpColor;
+    if (sys == null || dia == null) {
+      bpStatus = 'No logs';
+      bpColor = Colors.grey;
+    } else if (sys < 90 || dia < 60) {
+      bpStatus = 'Low (<90/60)';
+      bpColor = Colors.red;
+    } else if (sys >= 140 || dia >= 90) {
+      bpStatus = 'High (Target <130/80)';
+      bpColor = Colors.red;
+    } else if (sys >= 130 || dia >= 80) {
+      bpStatus = 'Elevated (<130/80)';
+      bpColor = Colors.orange;
+    } else {
+      bpStatus = 'Target (<130/80)';
+      bpColor = Colors.green;
+    }
+
+    final glucose = s?.avgFastingMgdl ?? s?.avgPostprandialMgdl;
+    final isFasting = s?.avgFastingMgdl != null;
     final glucoseLabel = glucose == null ? '--' : glucose.toStringAsFixed(0);
-    final glucoseStatus = glucose == null
-        ? 'No logs'
-        : glucose < 70
-        ? 'Low'
-        : glucose <= 140
-        ? 'In range'
-        : 'High';
-    final glucoseColor = glucose == null
-        ? Colors.grey
-        : glucose < 70
-        ? Colors.red
-        : glucose <= 140
-        ? Colors.green
-        : Colors.orange;
+    late String glucoseStatus;
+    late Color glucoseColor;
+    if (glucose == null) {
+      glucoseStatus = 'No logs';
+      glucoseColor = Colors.grey;
+    } else if (glucose < 70) {
+      glucoseStatus = 'Low (<70 mg/dL)';
+      glucoseColor = Colors.red;
+    } else if (isFasting) {
+      if (glucose <= 130) {
+        glucoseStatus = 'Target (80-130)';
+        glucoseColor = Colors.green;
+      } else if (glucose <= 180) {
+        glucoseStatus = 'Elevated (80-130)';
+        glucoseColor = Colors.orange;
+      } else {
+        glucoseStatus = 'High (80-130)';
+        glucoseColor = Colors.red;
+      }
+    } else {
+      if (glucose < 180) {
+        glucoseStatus = 'Target (<180)';
+        glucoseColor = Colors.green;
+      } else {
+        glucoseStatus = 'High (<180)';
+        glucoseColor = Colors.red;
+      }
+    }
 
-    final hba1cLabel = _hba1c == null ? '--' : _hba1c!.toStringAsFixed(1);
-    final hba1cStatus = _hba1c == null
+    final hba1c = s?.latestHba1c;
+    final hba1cLabel = hba1c == null ? '--' : hba1c.toStringAsFixed(1);
+    final hba1cStatus = hba1c == null
         ? 'No logs'
-        : _hba1c! < 7
-        ? 'On target'
-        : _hba1c! < 8
-        ? 'Above target'
-        : 'High';
-    final hba1cColor = _hba1c == null
+        : hba1c < 7.0
+        ? 'On target (<7.0%)'
+        : hba1c < 8.0
+        ? 'Above target (<7.0%)'
+        : 'High (Target <7.0%)';
+    final hba1cColor = hba1c == null
         ? Colors.grey
-        : _hba1c! < 7
+        : hba1c < 7.0
         ? Colors.green
-        : _hba1c! < 8
+        : hba1c < 8.0
         ? Colors.orange
         : Colors.red;
 
@@ -991,12 +753,12 @@ class _DashboardState extends ConsumerState<Dashboard> {
       children: [
         _HealthMetricCard(
           title: 'Heart Rate',
-          value: '--',
+          value: pulseLabel,
           unit: 'bpm',
           icon: Icons.favorite_border,
-          color: Colors.grey,
-          trend: 'No log',
-          trendColor: Colors.grey,
+          color: pulseColor,
+          trend: pulseStatus,
+          trendColor: pulseColor,
         ),
         _HealthMetricCard(
           title: 'Blood Pressure',
@@ -1008,16 +770,16 @@ class _DashboardState extends ConsumerState<Dashboard> {
           trendColor: bpColor,
         ),
         _HealthMetricCard(
-          title: 'Blood Glucose',
+          title: isFasting ? 'Fasting Glucose' : 'Blood Glucose',
           value: glucoseLabel,
-          unit: glucoseUnit,
+          unit: 'mg/dL',
           icon: Icons.local_drink,
           color: glucoseColor,
           trend: glucoseStatus,
           trendColor: glucoseColor,
         ),
         _HealthMetricCard(
-          title: 'HbA1c',
+          title: 'HbA1c (90d)',
           value: hba1cLabel,
           unit: '%',
           icon: Icons.percent,
@@ -1030,76 +792,84 @@ class _DashboardState extends ConsumerState<Dashboard> {
   }
 
   Widget _buildMetricsGrid() {
-    final medicationRate = _medicationAdherenceRate7d;
-    final medicationValue = medicationRate == null
-        ? '--'
-        : '${(medicationRate * 100).round()}';
-    final medicationStatus = medicationRate == null
-        ? 'No logs'
-        : medicationRate >= 0.85
-        ? 'Good'
-        : medicationRate >= 0.6
+    final s = _summary;
+    final medApplicable = s?.medicationApplicable ?? false;
+    final medRate = s?.medicationAdherence;
+    final medValue = !medApplicable
+        ? 'N/A'
+        : (medRate == null ? '--' : '${(medRate * 100).round()}');
+    final medUnit = medApplicable ? '%' : '';
+    final medStatus = !medApplicable
+        ? 'No Active Rx'
+        : medRate! >= 0.85
+        ? 'Good (>=85%)'
+        : medRate >= 0.60
         ? 'Needs work'
-        : 'Poor';
-    final medicationColor = medicationRate == null
-        ? Colors.grey
-        : medicationRate >= 0.85
-        ? Colors.green
-        : medicationRate >= 0.6
-        ? Colors.orange
-        : Colors.red;
-
-    final dietRate = _dietLoggingRate7d;
-    final dietValue = dietRate == null ? '--' : '${(dietRate * 100).round()}';
-    final dietStatus = dietRate == null
-        ? 'No logs'
-        : dietRate >= 0.85
-        ? 'Good'
-        : dietRate >= 0.6
-        ? 'Needs work'
-        : 'Poor';
-    final dietColor = dietRate == null
-        ? Colors.grey
-        : dietRate >= 0.85
-        ? Colors.green
-        : dietRate >= 0.6
-        ? Colors.orange
-        : Colors.red;
-
-    final activityMinutes7d = _activityMinutes7d;
-    final activityValue = activityMinutes7d == null
-        ? '--'
-        : activityMinutes7d.toString();
-    final activityStatus = activityMinutes7d == null
-        ? 'No log'
-        : activityMinutes7d >= 150
-        ? 'Good'
-        : activityMinutes7d >= 60
-        ? 'Some'
         : 'Low';
-    final activityColor = activityMinutes7d == null
-        ? Colors.grey
-        : activityMinutes7d >= 150
+    final medColor = !medApplicable
+        ? Colors.blueGrey
+        : medRate! >= 0.85
         ? Colors.green
-        : activityMinutes7d >= 60
+        : medRate >= 0.60
         ? Colors.orange
         : Colors.red;
 
-    final bmiLabel = _bmi == null ? '--' : _bmi!.toStringAsFixed(1);
-    final bmiStatus = _bmi == null
+    final dietComp = s?.dietCompliance;
+    final dietValue = dietComp == null ? '--' : '${(dietComp * 100).round()}';
+    final dietStatus = dietComp == null
         ? 'No logs'
-        : _bmi! < 25
-        ? 'Healthy'
-        : _bmi! < 30
-        ? 'Overweight'
-        : 'Obese';
-    final bmiColor = _bmi == null
+        : dietComp >= 0.75
+        ? 'Balanced'
+        : dietComp >= 0.50
+        ? 'Needs work'
+        : 'Low';
+    final dietColor = dietComp == null
         ? Colors.grey
-        : _bmi! < 25
+        : dietComp >= 0.75
         ? Colors.green
-        : _bmi! < 30
+        : dietComp >= 0.50
         ? Colors.orange
         : Colors.red;
+
+    final actMins = s?.totalActivityMinutes ?? 0;
+    final hasAct = (s?.activityCount ?? 0) > 0;
+    final actValue = hasAct ? '$actMins' : '--';
+    final actStatus = !hasAct
+        ? 'No log'
+        : actMins >= 150
+        ? 'WHO Target Met'
+        : actMins >= 60
+        ? 'Moderate (150m)'
+        : 'Low (Target 150m)';
+    final actColor = !hasAct
+        ? Colors.grey
+        : actMins >= 150
+        ? Colors.green
+        : actMins >= 60
+        ? Colors.orange
+        : Colors.red;
+
+    final bmi = s?.latestBmi;
+    final bmiCat = s?.bmiCategory;
+    final bmiLabel = bmi == null ? '--' : bmi.toStringAsFixed(1);
+    late String bmiStatus;
+    late Color bmiColor;
+    if (bmi == null) {
+      bmiStatus = 'No logs';
+      bmiColor = Colors.grey;
+    } else if (bmi < 18.5) {
+      bmiStatus = 'Underweight (<18.5)';
+      bmiColor = bmi < 16.0 ? Colors.red : Colors.orange;
+    } else if (bmi < 25.0) {
+      bmiStatus = 'Healthy (18.5-24.9)';
+      bmiColor = Colors.green;
+    } else if (bmi < 30.0) {
+      bmiStatus = 'Overweight (25-29.9)';
+      bmiColor = Colors.orange;
+    } else {
+      bmiStatus = bmiCat ?? 'Obese (>=30)';
+      bmiColor = Colors.red;
+    }
 
     return GridView.count(
       shrinkWrap: true,
@@ -1111,15 +881,15 @@ class _DashboardState extends ConsumerState<Dashboard> {
       children: [
         _HealthMetricCard(
           title: 'Medication Adherence',
-          value: medicationValue,
-          unit: '%',
+          value: medValue,
+          unit: medUnit,
           icon: Icons.medication_liquid,
-          color: medicationColor,
-          trend: medicationStatus,
-          trendColor: medicationColor,
+          color: medColor,
+          trend: medStatus,
+          trendColor: medColor,
         ),
         _HealthMetricCard(
-          title: 'Diet Compliance',
+          title: 'Diet Score',
           value: dietValue,
           unit: '%',
           icon: Icons.restaurant,
@@ -1129,12 +899,12 @@ class _DashboardState extends ConsumerState<Dashboard> {
         ),
         _HealthMetricCard(
           title: 'Physical Activity',
-          value: activityValue,
+          value: actValue,
           unit: 'min/wk',
           icon: Icons.directions_run,
-          color: activityColor,
-          trend: activityStatus,
-          trendColor: activityColor,
+          color: actColor,
+          trend: actStatus,
+          trendColor: actColor,
         ),
         _HealthMetricCard(
           title: 'BMI',
@@ -1150,6 +920,12 @@ class _DashboardState extends ConsumerState<Dashboard> {
   }
 
   Widget _buildWeeklyProgress() {
+    final counts = _summary?.dailyCounts7d ?? const [0, 0, 0, 0, 0, 0, 0];
+    final labels =
+        _summary?.dailyLabels7d ??
+        const ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+    final bool hasWeeklyData = counts.any((val) => val > 0);
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1157,7 +933,7 @@ class _DashboardState extends ConsumerState<Dashboard> {
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
             const Text(
-              'Weekly Progress',
+              'Weekly Logging Activity',
               style: TextStyle(
                 fontSize: 18,
                 fontWeight: FontWeight.bold,
@@ -1184,9 +960,30 @@ class _DashboardState extends ConsumerState<Dashboard> {
               ),
             ],
           ),
-          child: const Padding(
-            padding: EdgeInsets.all(16.0),
-            child: _WeeklyActivityChart(),
+          child: Padding(
+            padding: const EdgeInsets.all(16.0),
+            child: hasWeeklyData
+                ? _WeeklyActivityChart(weeklyData: counts, labels: labels)
+                : Center(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(
+                          Icons.bar_chart_outlined,
+                          size: 36,
+                          color: Colors.grey[400],
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          'No logs recorded in the last 7 days',
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: Colors.grey[600],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
           ),
         ),
       ],
@@ -1194,14 +991,24 @@ class _DashboardState extends ConsumerState<Dashboard> {
   }
 
   Widget _buildDailySummary() {
+    final s = _summary;
+    final actSessions = s?.activityCount ?? 0;
+    final actMins = s?.totalActivityMinutes ?? 0;
+    final activityText = actMins == 0
+        ? '0m'
+        : actMins >= 60
+        ? '${actMins ~/ 60}h ${actMins % 60}m'
+        : '${actMins}m';
+    final logsText = '${s?.totalLogs ?? 0}';
+
     return Row(
       children: [
         Expanded(
           child: _DailySummaryCard(
-            icon: Icons.directions_walk,
+            icon: Icons.directions_run,
             iconColor: Colors.green,
-            value: '5.2 km',
-            label: 'Distance Walked This Week',
+            value: '$actSessions',
+            label: 'Exercise Sessions (7d)',
             bgColor: Colors.green[50]!,
           ),
         ),
@@ -1210,18 +1017,18 @@ class _DashboardState extends ConsumerState<Dashboard> {
           child: _DailySummaryCard(
             icon: Icons.timer,
             iconColor: Colors.orange,
-            value: '1h 15m',
-            label: 'Total Activity This Week',
+            value: activityText,
+            label: 'Total Activity (7d)',
             bgColor: Colors.orange[50]!,
           ),
         ),
         const SizedBox(width: 12),
         Expanded(
           child: _DailySummaryCard(
-            icon: Icons.water_drop,
+            icon: Icons.fact_check_outlined,
             iconColor: Colors.purple,
-            value: '7',
-            label: 'Logs This Week (All Metrics)',
+            value: logsText,
+            label: 'Total Logs (7d)',
             bgColor: Colors.purple[50]!,
           ),
         ),
@@ -1230,198 +1037,107 @@ class _DashboardState extends ConsumerState<Dashboard> {
   }
 
   Widget _buildCDRIComponents() {
-    final riskColor = _riskColorForLevel(_riskLevel);
+    final s = _summary;
+    final sub = s?.subRisks ?? const <String, double>{};
 
-    // 1. Glucose Control
-    final glucose = _avgGlucose7d ?? _fastingGlucose ?? _randomGlucose;
-    final double glucosePercent;
-    final Color glucoseColor;
-    final String glucoseValue;
-
-    if (glucose == null) {
-      glucosePercent = 0.0;
-      glucoseColor = Colors.grey;
-      glucoseValue = 'No logs';
-    } else if (glucose < 70) {
-      glucosePercent = 0.4;
-      glucoseColor = Colors.red;
-      glucoseValue = '${glucose.round()} mg/dL (Low)';
-    } else if (glucose <= 140) {
-      glucosePercent = 0.9;
-      glucoseColor = Colors.green;
-      glucoseValue = '${glucose.round()} mg/dL';
-    } else if (glucose <= 180) {
-      glucosePercent = 0.65;
-      glucoseColor = Colors.orange;
-      glucoseValue = '${glucose.round()} mg/dL';
-    } else {
-      glucosePercent = 0.35;
-      glucoseColor = Colors.red;
-      glucoseValue = '${glucose.round()} mg/dL (High)';
+    Color colorForPercent(double? p) {
+      if (p == null) return Colors.grey;
+      if (p >= 0.70) return Colors.green;
+      if (p >= 0.45) return Colors.orange;
+      return Colors.red;
     }
 
-    // 2. Blood Pressure
-    final sys = _avgSystolic7d?.round() ?? _systolic;
-    final dia = _avgDiastolic7d?.round() ?? _diastolic;
-    final double bpPercent;
-    final Color bpColor;
-    final String bpValue;
+    double? healthPct(String key) =>
+        sub.containsKey(key) ? (1.0 - sub[key]!).clamp(0.0, 1.0) : null;
 
-    if (sys == null || dia == null) {
-      bpPercent = 0.0;
-      bpColor = Colors.grey;
-      bpValue = 'No logs';
-    } else if (sys >= 140 || dia >= 90) {
-      bpPercent = 0.4;
-      bpColor = Colors.red;
-      bpValue = '$sys/$dia mmHg (High)';
-    } else if (sys >= 130 || dia >= 80) {
-      bpPercent = 0.65;
-      bpColor = Colors.orange;
-      bpValue = '$sys/$dia mmHg';
-    } else {
-      bpPercent = 0.9;
-      bpColor = Colors.green;
-      bpValue = '$sys/$dia mmHg';
-    }
-
-    // 3. BMI
-    final double bmiPercent;
-    final Color bmiColor;
-    final String bmiValue;
-
-    if (_bmi == null) {
-      bmiPercent = 0.0;
-      bmiColor = Colors.grey;
-      bmiValue = 'No logs';
-    } else if (_bmi! < 25) {
-      bmiPercent = 0.9;
-      bmiColor = Colors.green;
-      bmiValue = '${_bmi!.toStringAsFixed(1)} (Healthy)';
-    } else if (_bmi! < 30) {
-      bmiPercent = 0.65;
-      bmiColor = Colors.orange;
-      bmiValue = '${_bmi!.toStringAsFixed(1)} (Overweight)';
-    } else {
-      bmiPercent = 0.35;
-      bmiColor = Colors.red;
-      bmiValue = '${_bmi!.toStringAsFixed(1)} (Obese)';
-    }
-
-    // 4. Medication Adherence
-    final medicationRate = _medicationAdherenceRate7d;
-    final double medicationPercent = medicationRate ?? 0.0;
-    final Color medicationColor = medicationRate == null
-        ? Colors.grey
-        : medicationRate >= 0.85
-            ? Colors.green
-            : medicationRate >= 0.6
-                ? Colors.orange
-                : Colors.red;
-    final String medicationValue = medicationRate == null
-        ? 'No logs'
-        : '${(medicationRate * 100).round()}%';
-
-    // 5. Diet Compliance
-    final dietRate = _dietLoggingRate7d;
-    final double dietPercent = dietRate ?? 0.0;
-    final Color dietColor = dietRate == null
-        ? Colors.grey
-        : dietRate >= 0.85
-            ? Colors.green
-            : dietRate >= 0.6
-                ? Colors.orange
-                : Colors.red;
-    final String dietValue = dietRate == null
-        ? 'No logs'
-        : '${(dietRate * 100).round()}%';
-
-    // 6. Physical Activity
-    final activityMinutes7d = _activityMinutes7d;
-    final double activityPercent = activityMinutes7d == null
+    final gPct = healthPct('glucose');
+    final bpPct = healthPct('blood_pressure');
+    final medPct = healthPct('medication_adherence');
+    final dietPct = healthPct('dietary_behaviour');
+    final actPct = healthPct('physical_activity');
+    final bmiPct = healthPct('bmi');
+    final symPct = (s?.symptomCount ?? 0) == 0
+        ? 1.0
+        : healthPct('reported_symptoms');
+    final overallPct = (s == null || s.controlScore == null)
         ? 0.0
-        : (activityMinutes7d / 150).clamp(0.0, 1.0);
-    final Color activityColor = activityMinutes7d == null
-        ? Colors.grey
-        : activityMinutes7d >= 150
-            ? Colors.green
-            : activityMinutes7d >= 60
-                ? Colors.orange
-                : Colors.red;
-    final String activityValue = activityMinutes7d == null
-        ? 'No logs'
-        : '$activityMinutes7d min/wk';
+        : (s.controlScore! / 100.0).clamp(0.0, 1.0);
 
-    // 7. Symptoms
-    final double symptomsPercent = _symptoms.isEmpty ? 1.0 : 0.4;
-    final Color symptomsColor = _symptoms.isEmpty ? Colors.green : Colors.orange;
-    final String symptomsValue = _symptoms.isEmpty
-        ? 'None reported'
-        : '${_symptoms.length} symptom(s)';
-
-    // 8. Overall Risk Score
-    final double riskFactorsPercent =
-        _hasNoData ? 0.0 : ((100 - _riskScore).clamp(0, 100) / 100);
-    final String riskFactorsValue =
-        _hasNoData ? 'No data' : '${100 - _riskScore}/100';
-
-    final components = [
-      {
-        'icon': Icons.bloodtype,
-        'label': 'Glucose Control',
-        'color': glucoseColor,
-        'percent': glucosePercent,
-        'value': glucoseValue,
-      },
-      {
-        'icon': Icons.favorite,
-        'label': 'Blood Pressure',
-        'color': bpColor,
-        'percent': bpPercent,
-        'value': bpValue,
-      },
-      {
-        'icon': Icons.medication_liquid,
-        'label': 'Medication Adherence',
-        'color': medicationColor,
-        'percent': medicationPercent,
-        'value': medicationValue,
-      },
-      {
-        'icon': Icons.apple,
-        'label': 'Diet Compliance',
-        'color': dietColor,
-        'percent': dietPercent,
-        'value': dietValue,
-      },
-      {
-        'icon': Icons.fitness_center,
-        'label': 'Physical Activity',
-        'color': activityColor,
-        'percent': activityPercent,
-        'value': activityValue,
-      },
-      {
-        'icon': Icons.person,
-        'label': 'BMI',
-        'color': bmiColor,
-        'percent': bmiPercent,
-        'value': bmiValue,
-      },
-      {
-        'icon': Icons.health_and_safety,
-        'label': 'Symptoms',
-        'color': symptomsColor,
-        'percent': symptomsPercent,
-        'value': symptomsValue,
-      },
-      {
-        'icon': Icons.warning,
-        'label': 'Overall Risk Score',
-        'color': riskColor,
-        'percent': riskFactorsPercent,
-        'value': riskFactorsValue,
-      },
+    final items = [
+      (
+        Icons.bloodtype,
+        'Glucose Control',
+        s?.avgGlucoseMgdl == null
+            ? 'No logs'
+            : '${s!.avgGlucoseMgdl!.round()} mg/dL',
+        colorForPercent(gPct),
+        gPct ?? 0.0,
+      ),
+      (
+        Icons.favorite,
+        'Blood Pressure',
+        (s?.avgSystolic == null || s?.avgDiastolic == null)
+            ? 'No logs'
+            : '${s!.avgSystolic!.round()}/${s.avgDiastolic!.round()} mmHg',
+        colorForPercent(bpPct),
+        bpPct ?? 0.0,
+      ),
+      (
+        Icons.medication_liquid,
+        'Medication Adherence',
+        !(s?.medicationApplicable ?? false)
+            ? 'N/A (No Rx)'
+            : '${((s!.medicationAdherence ?? 0) * 100).round()}%',
+        (s?.medicationApplicable ?? false)
+            ? colorForPercent(medPct)
+            : Colors.blueGrey,
+        medPct ?? 0.0,
+      ),
+      (
+        Icons.apple,
+        'Diet Compliance',
+        s?.dietCompliance == null
+            ? 'No logs'
+            : '${(s!.dietCompliance! * 100).round()}%',
+        colorForPercent(dietPct),
+        dietPct ?? 0.0,
+      ),
+      (
+        Icons.fitness_center,
+        'Physical Activity',
+        (s?.activityCount ?? 0) == 0
+            ? 'No logs'
+            : '${s!.totalActivityMinutes} min/wk',
+        colorForPercent(actPct),
+        actPct ?? 0.0,
+      ),
+      (
+        Icons.person,
+        'BMI',
+        s?.latestBmi == null
+            ? 'No logs'
+            : '${s!.latestBmi!.toStringAsFixed(1)} (${s.bmiCategory})',
+        colorForPercent(bmiPct),
+        bmiPct ?? 0.0,
+      ),
+      (
+        Icons.health_and_safety,
+        'Symptoms',
+        (s?.symptomCount ?? 0) == 0
+            ? 'None reported'
+            : '${s!.symptomCount} log(s)',
+        colorForPercent(symPct),
+        symPct ?? 1.0,
+      ),
+      (
+        Icons.verified_outlined,
+        'Overall Control Score',
+        (s == null || s.controlScore == null)
+            ? 'No data'
+            : '${s.controlScore}/100',
+        _colorForRiskLevel(s?.riskLevel ?? 'Insufficient Data'),
+        overallPct,
+      ),
     ];
 
     return Container(
@@ -1448,29 +1164,28 @@ class _DashboardState extends ConsumerState<Dashboard> {
                 style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
               ),
               TextButton(
-                onPressed: () {},
+                onPressed: () =>
+                    Navigator.pushNamed(context, '/HealthAnalysis'),
                 child: const Text(
                   'See Details',
-                  style: TextStyle(color: Color(0xFF4CAF50)),
+                  style: TextStyle(color: Color(0xFF2E7D32)),
                 ),
               ),
             ],
           ),
           const SizedBox(height: 12),
-          ...components.expand((component) {
-            final percent = (component['percent'] as double).clamp(0.0, 1.0);
-            final value = component['value'] as String;
-            return [
+          ...items.expand(
+            (item) => [
               _CDRIComponent(
-                icon: component['icon'] as IconData,
-                label: component['label'] as String,
-                value: value,
-                color: component['color'] as Color,
-                percent: percent,
+                icon: item.$1,
+                label: item.$2,
+                value: item.$3,
+                color: item.$4,
+                percent: item.$5,
               ),
               const SizedBox(height: 12),
-            ];
-          }).toList(),
+            ],
+          ),
         ],
       ),
     );
@@ -1547,7 +1262,10 @@ class _HealthMetricCard extends StatelessWidget {
               ),
               Flexible(
                 child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 2,
+                  ),
                   decoration: BoxDecoration(
                     color: trendColor.withOpacity(0.1),
                     borderRadius: BorderRadius.circular(4),
@@ -1581,11 +1299,13 @@ class _HealthMetricCard extends StatelessWidget {
                     color: color,
                   ),
                 ),
-                const SizedBox(width: 4),
-                Text(
-                  unit,
-                  style: const TextStyle(fontSize: 11, color: Colors.grey),
-                ),
+                if (unit.isNotEmpty) ...[
+                  const SizedBox(width: 4),
+                  Text(
+                    unit,
+                    style: const TextStyle(fontSize: 11, color: Colors.grey),
+                  ),
+                ],
               ],
             ),
           ),
@@ -1606,59 +1326,45 @@ class _HealthMetricCard extends StatelessWidget {
 }
 
 class _WeeklyActivityChart extends StatelessWidget {
-  const _WeeklyActivityChart();
+  final List<double> weeklyData;
+  final List<String> labels;
+
+  const _WeeklyActivityChart({required this.weeklyData, required this.labels});
 
   @override
   Widget build(BuildContext context) {
+    final maxVal = weeklyData.fold<double>(
+      5.0,
+      (max, val) => val > max ? val : max,
+    );
+
     return BarChart(
       BarChartData(
         alignment: BarChartAlignment.spaceAround,
-        maxY: 100,
-        barTouchData: BarTouchData(enabled: false),
+        maxY: (maxVal * 1.25).ceilToDouble(),
+        barTouchData: BarTouchData(enabled: true),
         titlesData: FlTitlesData(
           show: true,
           bottomTitles: AxisTitles(
             sideTitles: SideTitles(
               showTitles: true,
               getTitlesWidget: (double value, TitleMeta meta) {
-                const style = TextStyle(
-                  color: Colors.grey,
-                  fontWeight: FontWeight.bold,
-                  fontSize: 11,
-                );
-                String text;
-                switch (value.toInt()) {
-                  case 0:
-                    text = 'Mon';
-                    break;
-                  case 1:
-                    text = 'Tue';
-                    break;
-                  case 2:
-                    text = 'Wed';
-                    break;
-                  case 3:
-                    text = 'Thu';
-                    break;
-                  case 4:
-                    text = 'Fri';
-                    break;
-                  case 5:
-                    text = 'Sat';
-                    break;
-                  case 6:
-                    text = 'Sun';
-                    break;
-                  default:
-                    text = '';
-                    break;
-                }
+                final idx = value.toInt();
+                final text = (idx >= 0 && idx < labels.length)
+                    ? labels[idx]
+                    : '';
                 return SideTitleWidget(
                   fitInside: SideTitleFitInsideData.fromTitleMeta(meta),
-                  key: ValueKey(meta),
                   space: 8,
                   axisSide: meta.axisSide,
-                  child: Text(text, style: style),
+                  child: Text(
+                    text,
+                    style: const TextStyle(
+                      color: Colors.grey,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 11,
+                    ),
+                  ),
                 );
               },
             ),
@@ -1667,9 +1373,10 @@ class _WeeklyActivityChart extends StatelessWidget {
             sideTitles: SideTitles(
               showTitles: true,
               getTitlesWidget: (double value, TitleMeta meta) {
-                if (value == 0 || value == 33 || value == 66 || value == 100) {
+                if (value == 0 ||
+                    value == (maxVal * 0.5).roundToDouble() ||
+                    value == maxVal.roundToDouble()) {
                   return SideTitleWidget(
-                    key: ValueKey(meta),
                     fitInside: SideTitleFitInsideData.fromTitleMeta(meta),
                     space: 8,
                     axisSide: meta.axisSide,
@@ -1679,105 +1386,42 @@ class _WeeklyActivityChart extends StatelessWidget {
                     ),
                   );
                 }
-                return Container();
+                return const SizedBox.shrink();
               },
             ),
           ),
-          rightTitles: AxisTitles(sideTitles: SideTitles(showTitles: false)),
-          topTitles: AxisTitles(sideTitles: SideTitles(showTitles: false)),
+          rightTitles: const AxisTitles(
+            sideTitles: SideTitles(showTitles: false),
+          ),
+          topTitles: const AxisTitles(
+            sideTitles: SideTitles(showTitles: false),
+          ),
         ),
         gridData: FlGridData(
           show: true,
           drawHorizontalLine: true,
-          getDrawingHorizontalLine: (value) {
-            return FlLine(
-              color: Colors.grey.withOpacity(0.2),
-              strokeWidth: 1,
-              dashArray: [4, 4],
-            );
-          },
+          getDrawingHorizontalLine: (_) => FlLine(
+            color: Colors.grey.withOpacity(0.2),
+            strokeWidth: 1,
+            dashArray: [4, 4],
+          ),
           drawVerticalLine: false,
         ),
         borderData: FlBorderData(show: false),
-        barGroups: [
-          BarChartGroupData(
-            x: 0,
+        barGroups: List.generate(7, (index) {
+          final count = index < weeklyData.length ? weeklyData[index] : 0.0;
+          return BarChartGroupData(
+            x: index,
             barRods: [
               BarChartRodData(
-                toY: 48,
-                color: const Color(0xFF4CAF50),
+                toY: count,
+                color: count > 0 ? const Color(0xFF4CAF50) : Colors.grey[300]!,
                 width: 12,
-                borderRadius: BorderRadius.circular(2),
+                borderRadius: BorderRadius.circular(3),
               ),
             ],
-          ),
-          BarChartGroupData(
-            x: 1,
-            barRods: [
-              BarChartRodData(
-                toY: 55,
-                color: const Color(0xFF4CAF50),
-                width: 12,
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ],
-          ),
-          BarChartGroupData(
-            x: 2,
-            barRods: [
-              BarChartRodData(
-                toY: 42,
-                color: const Color(0xFF4CAF50),
-                width: 12,
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ],
-          ),
-          BarChartGroupData(
-            x: 3,
-            barRods: [
-              BarChartRodData(
-                toY: 62,
-                color: const Color(0xFF4CAF50),
-                width: 12,
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ],
-          ),
-          BarChartGroupData(
-            x: 4,
-            barRods: [
-              BarChartRodData(
-                toY: 50,
-                color: const Color(0xFF4CAF50),
-                width: 12,
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ],
-          ),
-          BarChartGroupData(
-            x: 5,
-            barRods: [
-              BarChartRodData(
-                toY: 58,
-                color: const Color(0xFF4CAF50),
-                width: 12,
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ],
-          ),
-          BarChartGroupData(
-            x: 6,
-            barRods: [
-              BarChartRodData(
-                toY: 64,
-                color: const Color(0xFF4CAF50),
-                width: 12,
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ],
-          ),
-        ],
+          );
+        }),
       ),
     );
   }
@@ -1810,13 +1454,13 @@ class _DailySummaryCard extends StatelessWidget {
         children: [
           Container(
             padding: const EdgeInsets.all(8),
-            decoration: BoxDecoration(
+            decoration: const BoxDecoration(
               color: Colors.white,
               shape: BoxShape.circle,
             ),
-            child: Icon(icon, color: iconColor, size: 24),
+            child: Icon(icon, color: iconColor, size: 22),
           ),
-          const SizedBox(width: 10),
+          const SizedBox(width: 8),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -1824,7 +1468,7 @@ class _DailySummaryCard extends StatelessWidget {
                 Text(
                   value,
                   style: TextStyle(
-                    fontSize: 16,
+                    fontSize: 15,
                     fontWeight: FontWeight.bold,
                     color: iconColor,
                   ),
@@ -1879,15 +1523,19 @@ class _CDRIComponent extends StatelessWidget {
             children: [
               Expanded(
                 child: LinearProgressIndicator(
-                  value: percent,
+                  value: percent.clamp(0.0, 1.0),
                   backgroundColor: Colors.grey[200],
                   valueColor: AlwaysStoppedAnimation(color),
                 ),
               ),
               const SizedBox(width: 8),
-              Text(
-                value,
-                style: const TextStyle(fontSize: 12, color: Colors.grey),
+              Flexible(
+                child: Text(
+                  value,
+                  style: const TextStyle(fontSize: 11, color: Colors.grey),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
               ),
             ],
           ),

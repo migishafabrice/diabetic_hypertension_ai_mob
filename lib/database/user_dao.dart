@@ -23,10 +23,11 @@ class UserDao {
 
   Future<LocalUser?> getUserByUsername(String username) async {
     final db = await _dbService.database;
+    final normalized = username.trim().toLowerCase();
     final List<Map<String, dynamic>> maps = await db.query(
       'profiles',
-      where: 'username = ?',
-      whereArgs: [username],
+      where: 'LOWER(username) = ?',
+      whereArgs: [normalized],
     );
     if (maps.isNotEmpty) {
       return LocalUser.fromMap(maps.first);
@@ -49,7 +50,10 @@ class UserDao {
 
   Future<int> updateUser(LocalUser user) async {
     final db = await _dbService.database;
-    final data = Map<String, dynamic>.from(user.toMap())..remove('id');
+    final updated = user.copyWith(
+      updatedAt: DateTime.now().toUtc().toIso8601String(),
+    );
+    final data = Map<String, dynamic>.from(updated.toMap())..remove('id');
     return await db.update(
       'profiles',
       data,

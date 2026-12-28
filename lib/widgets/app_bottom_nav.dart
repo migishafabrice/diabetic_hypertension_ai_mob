@@ -19,9 +19,11 @@ class _AppBottomNavigationBarState extends State<AppBottomNavigationBar> {
 
   @override
   Widget build(BuildContext context) {
+    final bottomInset = MediaQuery.of(context).padding.bottom;
+
     return Container(
-      height: 56,
       width: double.infinity,
+      padding: EdgeInsets.only(bottom: bottomInset),
       margin: EdgeInsets.zero,
       decoration: BoxDecoration(
         color: const Color(0xFFE8F5E9),
@@ -30,14 +32,16 @@ class _AppBottomNavigationBarState extends State<AppBottomNavigationBar> {
         ),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacity(0.06),
+            color: Colors.black.withValues(alpha: 0.06),
             blurRadius: 10,
             offset: const Offset(0, -3),
           ),
         ],
       ),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
+      child: SizedBox(
+        height: 56,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
           final isNarrow = constraints.maxWidth < 360;
           final iconPadding = isNarrow ? 5.0 : 6.0;
           final iconSize = isNarrow ? 18.0 : 20.0;
@@ -138,8 +142,9 @@ class _AppBottomNavigationBarState extends State<AppBottomNavigationBar> {
           );
         },
       ),
-    );
-  }
+    ),
+  );
+}
 }
 
 class BottomNavItem extends StatelessWidget {
@@ -172,7 +177,7 @@ class BottomNavItem extends StatelessWidget {
           decoration: BoxDecoration(
             color: isSelected
                 ? Colors.white
-                : const Color(0xFFC8E6C9).withOpacity(0.4),
+                : const Color(0xFFC8E6C9).withValues(alpha: 0.4),
             shape: BoxShape.circle,
             border: isSelected
                 ? Border.all(color: const Color(0xFF2E7D32), width: 1.5)
@@ -180,7 +185,7 @@ class BottomNavItem extends StatelessWidget {
             boxShadow: isSelected
                 ? [
                     BoxShadow(
-                      color: const Color(0xFF2E7D32).withOpacity(0.15),
+                      color: const Color(0xFF2E7D32).withValues(alpha: 0.15),
                       blurRadius: 4,
                       offset: const Offset(0, 2),
                     ),

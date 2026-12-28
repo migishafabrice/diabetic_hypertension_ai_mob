@@ -3,7 +3,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../database/symptom_dao.dart';
 import '../models/local_symptom.dart';
-import '../widgets/components.dart';
 
 final symptomProvider =
     StateNotifierProvider<SymptomNotifier, List<LocalSymptom>>((

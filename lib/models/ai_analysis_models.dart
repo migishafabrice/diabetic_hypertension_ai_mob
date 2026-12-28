@@ -23,14 +23,10 @@ class AiAnalysisRequest {
     if (patientProfile.isEmpty) {
       throw const FormatException('patientProfile cannot be empty');
     }
-
-    // Ensure the payload can be JSON-encoded before sending to Gemini.
     try {
       jsonEncode(toJson());
     } catch (error) {
-      throw FormatException(
-        'AI payload is not JSON-encodable: $error',
-      );
+      throw FormatException('AI payload is not JSON-encodable: $error');
     }
   }
 }
@@ -38,8 +34,13 @@ class AiAnalysisRequest {
 class AiAnalysisResult {
   final String provider;
   final String? model;
-  final double? cdriScore;
+  final bool insufficientData;
+  final int? controlScore; // 0 - 100 (higher = better)
+  final double? cdriScore; // 0.0 - 1.0 (higher = worse)
   final String? riskClassification;
+  final String? ratingLabel;
+  final String? advisoryMlRiskLevel;
+  final List<String> redFlags;
   final List<String> contributingFactors;
   final List<String> recommendations;
   final String formattedText;
@@ -49,8 +50,13 @@ class AiAnalysisResult {
   const AiAnalysisResult({
     required this.provider,
     this.model,
+    this.insufficientData = false,
+    this.controlScore,
     this.cdriScore,
     this.riskClassification,
+    this.ratingLabel,
+    this.advisoryMlRiskLevel,
+    this.redFlags = const [],
     this.contributingFactors = const [],
     this.recommendations = const [],
     required this.formattedText,
@@ -70,6 +76,19 @@ class AiAnalysisResult {
 
   String? get summary => categorizedInsights.summary;
 
+  /// Effective 0-100 control score (derives cleanly from CDRI [0..1] if only CDRI is set).
+  int? get effectiveControlScore {
+    if (insufficientData) return null;
+    if (controlScore != null) return controlScore!.clamp(0, 100);
+    if (cdriScore != null) {
+      if (cdriScore! <= 1.0) {
+        return ((1.0 - cdriScore!.clamp(0.0, 1.0)) * 100.0).round();
+      }
+      return cdriScore!.round().clamp(0, 100);
+    }
+    return null;
+  }
+
   factory AiAnalysisResult.fromJson(
     Map<String, dynamic> json, {
     String provider = 'gemini',
@@ -77,6 +96,9 @@ class AiAnalysisResult {
   }) {
     final factors = _parseStringList(
       json['contributingFactors'] ?? json['contributing_factors'],
+    );
+    final redFlags = _parseStringList(
+      json['redFlags'] ?? json['red_flags'],
     );
     final recommendations = _parseRecommendations(json['recommendations']);
     final categorized = CategorizedHealthInsights.fromJson(
@@ -89,57 +111,69 @@ class AiAnalysisResult {
     final cdriScore = _parseDouble(
       json['cdriScore'] ?? json['cdri_score'] ?? json['cdri'],
     );
+    final rawControl = json['controlScore'] ?? json['control_score'];
+    int? controlScore;
+    if (rawControl is num) {
+      controlScore = rawControl.round().clamp(0, 100);
+    } else if (rawControl != null) {
+      controlScore = int.tryParse(rawControl.toString())?.clamp(0, 100);
+    } else if (cdriScore != null && cdriScore <= 1.0) {
+      controlScore = ((1.0 - cdriScore.clamp(0.0, 1.0)) * 100.0).round();
+    }
+
     final riskClassification = (json['riskClassification'] ??
-            json['risk_classification'])
-        as String?;
+            json['risk_classification'] ??
+            json['risk_level'])
+        ?.toString();
+    final ratingLabel =
+        (json['ratingLabel'] ?? json['rating_label'])?.toString();
+    final advisoryMl =
+        (json['advisoryMlRiskLevel'] ?? json['advisory_ml_risk_level'])
+            ?.toString();
+    final insufficientData =
+        json['insufficientData'] == true || json['insufficient_data'] == true;
 
     return AiAnalysisResult(
-      provider: provider,
-      model: model,
+      provider: (json['provider'] as String?) ?? provider,
+      model: (json['model'] as String?) ?? model,
+      insufficientData: insufficientData,
+      controlScore: controlScore,
       cdriScore: cdriScore,
       riskClassification: riskClassification,
+      ratingLabel: ratingLabel,
+      advisoryMlRiskLevel: advisoryMl,
+      redFlags: redFlags,
       contributingFactors: factors,
       recommendations: recommendations,
       categorizedInsights: categorized,
       confidence: confidence,
-      formattedText: (rawFormattedText is String && rawFormattedText.isNotEmpty)
-          ? rawFormattedText
-          : _buildFormattedText(
-              cdriScore: cdriScore,
-              riskClassification: riskClassification,
-              contributingFactors: factors,
-              recommendations: recommendations,
-              summary: json['summary'] as String?,
-              categorizedInsights: categorized,
-              confidenceLevel: confidence.level,
-              confidenceReason: confidence.reason,
-              dataGaps: confidence.dataGaps ?? const [],
-            ),
+      formattedText:
+          (rawFormattedText is String && rawFormattedText.trim().isNotEmpty)
+              ? rawFormattedText
+              : _buildFormattedText(
+                  controlScore: controlScore,
+                  cdriScore: cdriScore,
+                  riskClassification: riskClassification,
+                  redFlags: redFlags,
+                  recommendations: recommendations,
+                  summary: json['summary'] as String?,
+                ),
     );
   }
 
   factory AiAnalysisResult.fromBackendResponse(Map<String, dynamic> json) {
-    final provider = json['provider'] as String? ?? 'backend';
-    final recommendationsText = json['recommendations'] as String? ?? '';
-    final categorized = CategorizedHealthInsights.fromJson(json, source: provider);
-    final confidence = ConfidenceInfo.fromJson(json['confidence']);
-
-    return AiAnalysisResult(
-      provider: provider,
-      formattedText: recommendationsText,
-      categorizedInsights: categorized,
-      confidence: confidence,
-      recommendations: recommendationsText
-          .split('\n')
-          .map((line) => line.trim())
-          .where((line) => line.isNotEmpty)
-          .toList(),
+    return AiAnalysisResult.fromJson(
+      json,
+      provider: (json['provider'] as String?) ?? 'backend',
+      model: json['model'] as String?,
     );
   }
 
   void validate() {
-    if (formattedText.trim().isEmpty &&
+    if (!insufficientData &&
+        formattedText.trim().isEmpty &&
         recommendations.isEmpty &&
+        controlScore == null &&
         cdriScore == null &&
         riskClassification == null) {
       throw const FormatException('AI response did not contain usable data');
@@ -149,22 +183,27 @@ class AiAnalysisResult {
   Map<String, dynamic> toDisplayMap() => {
         'provider': provider,
         'model': model,
-        'recommendations': formattedText,
+        'insufficientData': insufficientData,
+        'controlScore': effectiveControlScore,
         'cdriScore': cdriScore,
         'riskClassification': riskClassification,
+        'ratingLabel': ratingLabel,
+        'advisoryMlRiskLevel': advisoryMlRiskLevel,
+        'redFlags': redFlags,
+        'recommendations': formattedText,
         'contributingFactors': contributingFactors,
       };
 
   static List<String> _parseStringList(dynamic value) {
     if (value is List) {
-      return value.map((item) => item.toString()).toList();
+      return value.map((item) => item.toString()).where((s) => s.isNotEmpty).toList();
     }
     return [];
   }
 
   static List<String> _parseRecommendations(dynamic value) {
     if (value is List) {
-      return value.map((item) => item.toString()).toList();
+      return value.map((item) => item.toString()).where((s) => s.isNotEmpty).toList();
     }
     if (value is String && value.isNotEmpty) {
       return value
@@ -183,223 +222,41 @@ class AiAnalysisResult {
   }
 
   static String _buildFormattedText({
+    int? controlScore,
     double? cdriScore,
     String? riskClassification,
-    List<String> contributingFactors = const [],
+    List<String> redFlags = const [],
     List<String> recommendations = const [],
     String? summary,
-    CategorizedHealthInsights? categorizedInsights,
-    String? confidenceLevel,
-    String? confidenceReason,
-    List<String> dataGaps = const [],
   }) {
     final buffer = StringBuffer();
-
-    if (cdriScore != null || riskClassification != null) {
-      buffer.writeln('Overall Health Assessment:');
+    if (controlScore != null || riskClassification != null) {
+      buffer.writeln('Overall Diabetes Control Assessment:');
+      if (controlScore != null) {
+        buffer.writeln('- Control Score: $controlScore/100');
+      }
       if (cdriScore != null) {
-        buffer.writeln(
-          '- Composite score (CDRI): $cdriScore (based on your logged indicators)',
-        );
-      }
-      if (riskClassification != null) {
-        buffer.writeln('- Risk level: $riskClassification');
+        buffer.writeln('- CDRI Risk Index: ${cdriScore.toStringAsFixed(2)} (${riskClassification ?? ''})');
       }
       buffer.writeln();
     }
-
-    if ((confidenceLevel != null && confidenceLevel.isNotEmpty) ||
-        (confidenceReason != null && confidenceReason.isNotEmpty) ||
-        dataGaps.isNotEmpty) {
-      buffer.writeln('Confidence:');
-      if (confidenceLevel != null && confidenceLevel.isNotEmpty) {
-        buffer.writeln('- Level: $confidenceLevel');
-      }
-      if (confidenceReason != null && confidenceReason.isNotEmpty) {
-        buffer.writeln('- Reason: $confidenceReason');
-      }
-      if (dataGaps.isNotEmpty) {
-        buffer.writeln('- Data gaps: ${dataGaps.join(', ')}');
+    if (redFlags.isNotEmpty) {
+      buffer.writeln('Clinical Safety Alerts:');
+      for (final f in redFlags) {
+        buffer.writeln('- $f');
       }
       buffer.writeln();
     }
-
     if (summary != null && summary.isNotEmpty) {
       buffer.writeln(summary);
       buffer.writeln();
     }
-
-    if (contributingFactors.isNotEmpty) {
-      buffer.writeln('Complication Risk:');
-      for (final factor in contributingFactors) {
-        buffer.writeln('- $factor');
-      }
-      buffer.writeln();
-    }
-
-    if (categorizedInsights != null && categorizedInsights.hasContent) {
-      final selfManagement = categorizedInsights.selfManagement;
-      final symptomAnalysis = categorizedInsights.symptomAnalysis;
-
-      if (!selfManagement.isEmpty) {
-        buffer.writeln('Self Management Tips:');
-        if (selfManagement.vitalSigns.isNotEmpty) {
-          buffer.writeln('Measurements of Vital Signs:');
-          for (final insight in selfManagement.vitalSigns) {
-            buffer.writeln(_formatVitalSignInsight(insight));
-          }
-          buffer.writeln();
-        }
-
-        if (selfManagement.behaviors.isNotEmpty) {
-          buffer.writeln('Behaviors:');
-          for (final behavior in selfManagement.behaviors) {
-            buffer.writeln(_formatBehaviorInsight(behavior));
-          }
-          buffer.writeln();
-        }
-      }
-
-      if (!symptomAnalysis.isEmpty) {
-        buffer.writeln('Symptoms Analysis:');
-        if (symptomAnalysis.symptoms.isNotEmpty) {
-          buffer.writeln('Symptoms:');
-          for (final symptom in symptomAnalysis.symptoms) {
-            buffer.writeln(_formatSymptomInsight(symptom));
-          }
-          buffer.writeln();
-        }
-
-        if (symptomAnalysis.complicationPredictions.isNotEmpty) {
-          buffer.writeln('Possible Complication Risks:');
-          for (final prediction in symptomAnalysis.complicationPredictions) {
-            final consult = prediction.requiresClinicianReview
-                ? ' Consult a clinician.'
-                : '';
-            buffer.writeln(
-              '- ${_formatComplicationArea(prediction.area)} (${prediction.riskLevel}): ${_normalizeSentence(prediction.insight)}$consult',
-            );
-          }
-          buffer.writeln();
-        }
-      }
-    }
-
     if (recommendations.isNotEmpty) {
       buffer.writeln('Actionable Steps:');
-      for (final recommendation in recommendations) {
-        buffer.writeln('- $recommendation');
+      for (final r in recommendations) {
+        buffer.writeln('- $r');
       }
     }
-
     return buffer.toString().trim();
-  }
-
-  static String _formatVitalSignInsight(VitalSignInsight insight) {
-    final metric = insight.metric.trim().isEmpty ? 'Vital sign' : insight.metric;
-    final valueLabel =
-        insight.valueLabel.trim().isEmpty ? '' : ' (${insight.valueLabel.trim()})';
-    final status = insight.status.trim().toLowerCase();
-
-    String prefix;
-    if (status == 'good') {
-      prefix = 'This is good because ';
-    } else if (status == 'high' || status == 'low' || status == 'poor') {
-      prefix = 'This is worse because ';
-    } else {
-      prefix = '';
-    }
-
-    final guidance = insight.guidance.trim();
-    final normalized = _normalizeBecausePattern(guidance, prefix: prefix);
-    final statusLabel = insight.status.trim().isEmpty ? '' : ' (${insight.status})';
-    return '- $metric$valueLabel$statusLabel: $normalized';
-  }
-
-  static String _formatBehaviorInsight(BehaviorInsight behavior) {
-    final area = _formatBehaviorArea(behavior.area);
-    final status = behavior.status.trim().toLowerCase();
-    final statusLabel = behavior.status.trim().isEmpty ? '' : ' (${behavior.status})';
-    final guidance = behavior.guidance.trim();
-
-    final prefix = status == 'good'
-        ? 'This is good because '
-        : status == 'needsimprovement' || status == 'needs_improvement'
-        ? 'This is worse because '
-        : '';
-    final normalized = _normalizeBecausePattern(guidance, prefix: prefix);
-    return '- $area$statusLabel: $normalized';
-  }
-
-  static String _formatSymptomInsight(SymptomInsight symptom) {
-    final name = symptom.symptom.trim().isEmpty ? 'Symptom' : symptom.symptom;
-    final status = symptom.status.trim().toLowerCase();
-    final statusLabel = symptom.status.trim().isEmpty ? '' : ' (${symptom.status})';
-    final linked = (symptom.linkedBehavior == null ||
-            symptom.linkedBehavior!.trim().isEmpty)
-        ? ''
-        : ' (linked to ${symptom.linkedBehavior})';
-    final guidance = symptom.guidance.trim();
-
-    final prefix = status == 'good'
-        ? 'This is good because '
-        : status == 'concerning'
-        ? 'These symptoms are likely due to '
-        : '';
-    final normalized = _normalizeBecausePattern(guidance, prefix: prefix);
-    return '- $name$statusLabel$linked: $normalized';
-  }
-
-  static String _normalizeBecausePattern(String text, {required String prefix}) {
-    final trimmed = text.trim();
-    if (trimmed.isEmpty) return 'Keep logging to get clearer guidance.';
-
-    final lower = trimmed.toLowerCase();
-    if (lower.contains('because') ||
-        lower.contains('likely due to') ||
-        lower.startsWith('this is good') ||
-        lower.startsWith('this is worse') ||
-        lower.startsWith('these symptoms')) {
-      return _normalizeSentence(trimmed);
-    }
-
-    if (prefix.isEmpty) return _normalizeSentence(trimmed);
-    return _normalizeSentence('$prefix$trimmed');
-  }
-
-  static String _normalizeSentence(String text) {
-    final trimmed = text.trim();
-    if (trimmed.isEmpty) return trimmed;
-    if (trimmed.endsWith('.')) return trimmed;
-    return '$trimmed.';
-  }
-
-  static String _formatBehaviorArea(String value) {
-    switch (value.toLowerCase()) {
-      case 'diet':
-        return 'Diet';
-      case 'exercise':
-        return 'Exercise';
-      case 'medicationadherence':
-      case 'medication_adherence':
-      case 'medication':
-        return 'Medication adherence';
-      default:
-        return value.isEmpty ? 'Behavior' : value;
-    }
-  }
-
-  static String _formatComplicationArea(String value) {
-    switch (value.toLowerCase()) {
-      case 'kidney':
-        return 'Kidney';
-      case 'retinopathy':
-        return 'Retinopathy';
-      case 'cardiovascular':
-      case 'cardio':
-        return 'Cardiovascular';
-      default:
-        return value.isEmpty ? 'Other' : value;
-    }
   }
 }

@@ -1,11 +1,20 @@
 import 'dart:async';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:connectivity_plus/connectivity_plus.dart';
-import '../database/sync_service.dart';
 
-final syncProvider =
-    StateNotifierProvider<SyncNotifier, SyncState>((ref) {
-  return SyncNotifier(SyncService());
+import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../database/sync_service.dart';
+import 'bloodPressureProvider.dart';
+import 'bloodSugarProvider.dart';
+import 'bodyMeasurementProvider.dart';
+import 'exerciseProvider.dart';
+import 'foodProvider.dart';
+import 'medicationIntakeProvider.dart';
+import 'medicationProvider.dart';
+import 'symptomProvider.dart';
+
+final syncProvider = StateNotifierProvider<SyncNotifier, SyncState>((ref) {
+  return SyncNotifier(ref, SyncService());
 });
 
 enum SyncStatus {
@@ -33,13 +42,14 @@ class SyncState {
   SyncState copyWith({
     SyncStatus? status,
     String? errorMessage,
+    bool clearError = false,
     DateTime? lastSyncTime,
     int? syncedRecordsCount,
     bool? isOnline,
   }) {
     return SyncState(
       status: status ?? this.status,
-      errorMessage: errorMessage ?? this.errorMessage,
+      errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
       lastSyncTime: lastSyncTime ?? this.lastSyncTime,
       syncedRecordsCount: syncedRecordsCount ?? this.syncedRecordsCount,
       isOnline: isOnline ?? this.isOnline,
@@ -48,25 +58,32 @@ class SyncState {
 }
 
 class SyncNotifier extends StateNotifier<SyncState> {
+  final Ref _ref;
   final SyncService _syncService;
   Timer? _periodicTimer;
   StreamSubscription<List<ConnectivityResult>>? _connectivitySub;
   int? _currentUserId;
 
-  SyncNotifier(this._syncService) : super(SyncState()) {
-    _initConnectivityListener();
-    _startPeriodicSync();
+  SyncNotifier(
+    this._ref,
+    this._syncService, {
+    bool enableBackgroundSync = true,
+  }) : super(SyncState()) {
+    if (enableBackgroundSync) {
+      _initConnectivityListener();
+      _startPeriodicSync();
+    }
   }
 
   void _initConnectivityListener() {
     try {
-      _connectivitySub = Connectivity()
-          .onConnectivityChanged
-          .listen((result) {
+      _connectivitySub =
+          Connectivity().onConnectivityChanged.listen((result) {
+        if (!mounted) return;
         final isOnline = !result.contains(ConnectivityResult.none);
         state = state.copyWith(isOnline: isOnline);
         if (isOnline && _currentUserId != null) {
-          syncNow(_currentUserId!);
+          syncNow(_currentUserId!, silent: true);
         }
       });
     } catch (_) {}
@@ -75,6 +92,7 @@ class SyncNotifier extends StateNotifier<SyncState> {
   void _startPeriodicSync() {
     _periodicTimer?.cancel();
     _periodicTimer = Timer.periodic(const Duration(minutes: 15), (_) {
+      if (!mounted) return;
       if (_currentUserId != null && state.isOnline) {
         syncNow(_currentUserId!, silent: true);
       }
@@ -83,53 +101,101 @@ class SyncNotifier extends StateNotifier<SyncState> {
 
   void setCurrentUser(int? userId) {
     _currentUserId = userId;
-    if (userId != null && state.isOnline) {
+    if (userId == null) {
+      resetState();
+      return;
+    }
+    if (state.isOnline) {
       syncNow(userId, silent: true);
     }
   }
 
   Future<void> syncNow(int userId, {bool silent = false}) async {
-    if (state.status == SyncStatus.syncing) return;
-    state = state.copyWith(status: SyncStatus.syncing, errorMessage: null);
-
+    if (!mounted || state.status == SyncStatus.syncing) return;
+    state = state.copyWith(status: SyncStatus.syncing, clearError: true);
     await _executeSync(userId, silent: silent);
   }
 
   Future<void> _executeSync(int userId, {bool silent = false}) async {
     try {
       final result = await _syncService.syncAll(userId);
-      final count =
-          ((result['synced_ids'] as Map<String, dynamic>?) ?? {})
-              .values
-              .fold<int>(0, (sum, list) => sum + (list as List).length);
+      if (!mounted) return;
+
+      final syncedMap = (result['synced_ids'] as Map<String, dynamic>?) ?? {};
+      final count = syncedMap.values.fold<int>(
+        0,
+        (sum, list) => sum + (list is List ? list.length : 0),
+      );
+
+      // Reload local Riverpod providers so server updates are reflected immediately
+      await _reloadAllUserProviders(userId);
+      if (!mounted) return;
+
+      final rejected = (result['rejected_count'] as int?) ?? 0;
+      if (rejected > 0 && !silent) {
+        state = state.copyWith(
+          status: SyncStatus.error,
+          lastSyncTime: DateTime.now(),
+          syncedRecordsCount: count,
+          errorMessage:
+              '$rejected ${rejected == 1 ? 'record was' : 'records were'} not accepted by the '
+              'server and ${rejected == 1 ? 'is' : 'are'} saved on this phone only. '
+              'Please check for unusual values.',
+        );
+        return;
+      }
 
       state = state.copyWith(
         status: SyncStatus.success,
         lastSyncTime: DateTime.now(),
-        errorMessage: null,
+        clearError: true,
         syncedRecordsCount: count,
       );
 
       Future.delayed(const Duration(seconds: 4), () {
-        if (state.status == SyncStatus.success) {
+        if (mounted && state.status == SyncStatus.success) {
           state = state.copyWith(status: SyncStatus.idle);
         }
       });
     } catch (e) {
+      if (!mounted) return;
       final msg = e
           .toString()
           .replaceAll('Exception: ', '')
           .replaceAll('Sync error: ', '');
-      state = state.copyWith(
-        status: SyncStatus.error,
-        errorMessage: msg,
-      );
+      if (silent) {
+        state = state.copyWith(status: SyncStatus.idle, clearError: true);
+      } else {
+        state = state.copyWith(
+          status: SyncStatus.error,
+          errorMessage: msg,
+        );
+      }
     }
+  }
+
+  Future<void> _reloadAllUserProviders(int userId) async {
+    try {
+      await Future.wait([
+        _ref.read(bloodSugarProvider.notifier).getBloodSugarEntries(userId),
+        _ref.read(bloodPressureProvider.notifier).getBloodPressureEntries(userId),
+        _ref.read(foodProvider.notifier).getFoodEntries(userId),
+        _ref.read(exerciseProvider.notifier).getExerciseEntries(userId),
+        _ref.read(medicationProvider.notifier).getMedicationEntries(userId),
+        _ref
+            .read(medicationIntakeProvider.notifier)
+            .getMedicationIntakeEntries(userId),
+        _ref.read(bodyMeasurementProvider.notifier).getBodyMeasurements(userId),
+        _ref.read(symptomProvider.notifier).getSymptomEntries(userId),
+      ]);
+    } catch (_) {}
   }
 
   Future<void> manualSync(int userId) => syncNow(userId, silent: false);
 
   void resetState() {
+    if (!mounted) return;
+    _currentUserId = null;
     state = SyncState(isOnline: state.isOnline);
   }
 

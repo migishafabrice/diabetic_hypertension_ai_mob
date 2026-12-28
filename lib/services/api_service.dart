@@ -1,138 +1,343 @@
-import 'dart:convert';
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io' show Platform;
+
+import 'package:flutter/foundation.dart' show kIsWeb, visibleForTesting;
 import 'package:http/http.dart' as http;
-import 'package:flutter_dotenv/flutter_dotenv.dart';
+
+import 'token_storage.dart';
+
+class ApiUnauthorizedException implements Exception {
+  final String message;
+  const ApiUnauthorizedException([this.message = 'Session expired. Please sign in again.']);
+  @override
+  String toString() => message;
+}
+
+/// The server was reached and answered with an error (unlike being offline).
+class ApiHttpException implements Exception {
+  final int statusCode;
+  final String message;
+  const ApiHttpException(this.statusCode, this.message);
+  @override
+  String toString() => message;
+}
 
 class ApiService {
   static final ApiService _instance = ApiService._internal();
   factory ApiService() => _instance;
   ApiService._internal();
 
-  String? get baseUrl => dotenv.env['BACKEND_API_URL'];
+  http.Client _httpClient = http.Client();
+  String? _overrideBaseUrl;
 
-  Map<String, String> get headers => {
-        'Content-Type': 'application/json',
-        'Accept': 'application/json',
-      };
+  static const String _dartDefineBackendUrl = String.fromEnvironment(
+    'BACKEND_API_URL',
+    defaultValue: '',
+  );
 
-  Future<Map<String, dynamic>> predictComplicationRisk(Map<String, dynamic> monitoringData) async {
-    try {
-      final response = await http
-          .post(
-            Uri.parse('$baseUrl/predict-risk'),
-            headers: headers,
-            body: jsonEncode(monitoringData),
-          )
-          .timeout(const Duration(seconds: 15));
-
-      if (response.statusCode == 200) {
-        return jsonDecode(response.body);
-      } else {
-        throw Exception('Failed to predict risk: ${response.statusCode}');
-      }
-    } on TimeoutException {
-      throw Exception('Risk prediction request timed out after 15 seconds');
-    } catch (e) {
-      throw Exception('Predict risk error: $e');
-    }
+  @visibleForTesting
+  void configureForTesting({http.Client? client, String? baseUrl}) {
+    if (client != null) _httpClient = client;
+    _overrideBaseUrl = baseUrl;
   }
 
-  Future<Map<String, dynamic>> getUserRiskAssessment(int userId) async {
-    try {
-      final response = await http
-          .post(
-            Uri.parse('$baseUrl/ml/user-risk/$userId'),
-            headers: headers,
-          )
-          .timeout(const Duration(seconds: 15));
+  /// Whether this build was given a server address with
+  /// `--dart-define=BACKEND_API_URL=...`. Otherwise [baseUrl] is the local dev server.
+  static bool get isBackendConfigured => _dartDefineBackendUrl.trim().isNotEmpty;
 
-      if (response.statusCode == 200) {
-        return jsonDecode(response.body);
-      } else {
-        throw Exception('Failed to get user risk assessment: ${response.statusCode}');
+  String get baseUrl {
+    final configured = (_overrideBaseUrl ?? _dartDefineBackendUrl).trim();
+    if (configured.isNotEmpty) {
+      final clean = configured.endsWith('/')
+          ? configured.substring(0, configured.length - 1)
+          : configured;
+      if (!kIsWeb && !Platform.isAndroid && clean.contains('10.0.2.2')) {
+        return clean.replaceAll('10.0.2.2', '127.0.0.1');
       }
-    } catch (e) {
-      throw Exception('User risk assessment error: $e');
+      return clean;
     }
+    if (!kIsWeb && Platform.isAndroid) {
+      return 'http://10.0.2.2:8000';
+    }
+    return 'http://127.0.0.1:8000';
   }
 
-  Future<Map<String, dynamic>> syncData(Map<String, dynamic> syncPayload) async {
-    try {
-      final response = await http
-          .post(
-            Uri.parse('$baseUrl/sync'),
-            headers: headers,
-            body: jsonEncode(syncPayload),
-          )
-          .timeout(const Duration(seconds: 30));
-
-      if (response.statusCode == 200) {
-        return jsonDecode(response.body);
-      } else {
-        throw Exception('Failed to sync: ${response.statusCode}');
+  Future<Map<String, String>> _buildHeaders({bool authenticated = true}) async {
+    final map = <String, String>{
+      'Content-Type': 'application/json',
+      'Accept': 'application/json',
+    };
+    if (authenticated) {
+      final token = await TokenStorage.instance.getAccessToken();
+      if (token != null && token.isNotEmpty) {
+        map['Authorization'] = 'Bearer $token';
       }
-    } on TimeoutException {
-      throw Exception('Server timeout (30s). Please check backend server & database connection.');
-    } catch (e) {
-      throw Exception('Sync error: $e');
     }
+    return map;
   }
 
-  Future<Map<String, dynamic>> getAIRecommendations(int userId) async {
+  Future<bool> _tryRefreshToken() async {
+    final refreshToken = await TokenStorage.instance.getRefreshToken();
+    if (refreshToken == null || refreshToken.isEmpty) return false;
+
     try {
-      final response = await http
+      final resp = await _httpClient
           .post(
-            Uri.parse('$baseUrl/ai/recommendations'),
-            headers: headers,
-            body: jsonEncode({'user_id': userId}),
+            Uri.parse('$baseUrl/api/v1/auth/refresh'),
+            headers: await _buildHeaders(authenticated: false),
+            body: jsonEncode({'refresh_token': refreshToken}),
           )
           .timeout(const Duration(seconds: 10));
 
-      if (response.statusCode == 200) {
-        return jsonDecode(response.body);
-      } else {
-        throw Exception('Failed to get recommendations: ${response.statusCode}');
+      if (resp.statusCode == 200) {
+        final data = jsonDecode(resp.body) as Map<String, dynamic>;
+        final access = data['access_token'] as String?;
+        final refresh = data['refresh_token'] as String?;
+        if (access != null && access.isNotEmpty) {
+          await TokenStorage.instance.saveSession(
+            accessToken: access,
+            refreshToken: refresh,
+            cloudUserId: (data['user_id'] as num?)?.toInt(),
+            userUuid: data['user_uuid'] as String?,
+          );
+          return true;
+        }
       }
-    } on TimeoutException {
-      throw Exception('Backend AI request timed out after 10 seconds');
-    } catch (e) {
-      throw Exception('Recommendations error: $e');
-    }
+    } catch (_) {}
+    return false;
   }
+
+  Future<http.Response> _sendAuthenticated(
+    String method,
+    String path, {
+    Object? body,
+    Duration timeout = const Duration(seconds: 20),
+  }) async {
+    Future<http.Response> execute() async {
+      final uri = Uri.parse('$baseUrl$path');
+      final hdrs = await _buildHeaders(authenticated: true);
+      final encoded = body != null ? jsonEncode(body) : null;
+      switch (method) {
+        case 'GET':
+          return _httpClient.get(uri, headers: hdrs).timeout(timeout);
+        case 'PUT':
+          return _httpClient.put(uri, headers: hdrs, body: encoded).timeout(timeout);
+        case 'DELETE':
+          return _httpClient.delete(uri, headers: hdrs).timeout(timeout);
+        default:
+          return _httpClient.post(uri, headers: hdrs, body: encoded).timeout(timeout);
+      }
+    }
+
+    var response = await execute();
+    if (response.statusCode == 401) {
+      final refreshed = await _tryRefreshToken();
+      if (refreshed) {
+        response = await execute();
+      }
+    }
+    if (response.statusCode == 401) {
+      throw const ApiUnauthorizedException();
+    }
+    return response;
+  }
+
+  String _extractErrorMessage(http.Response response, String fallback) {
+    try {
+      final decoded = jsonDecode(response.body);
+      if (decoded is Map<String, dynamic>) {
+        final detail = decoded['detail'];
+        if (detail is String && detail.isNotEmpty) return detail;
+        if (detail is List && detail.isNotEmpty) {
+          final first = detail.first;
+          if (first is Map && first['msg'] is String) {
+            return first['msg'] as String;
+          }
+        }
+      }
+    } catch (_) {}
+    return '$fallback (HTTP ${response.statusCode})';
+  }
+
+  // ── Authentication ──────────────────────────────────────────────────────────
 
   Future<Map<String, dynamic>> registerUser(Map<String, dynamic> userData) async {
     try {
-      final response = await http.post(
-        Uri.parse('$baseUrl/auth/register'),
-        headers: headers,
-        body: jsonEncode(userData),
-      );
+      final response = await _httpClient
+          .post(
+            Uri.parse('$baseUrl/api/v1/auth/register'),
+            headers: await _buildHeaders(authenticated: false),
+            body: jsonEncode(userData),
+          )
+          .timeout(const Duration(seconds: 15));
 
-      if (response.statusCode == 201) {
-        return jsonDecode(response.body);
-      } else {
-        throw Exception('Failed to register: ${response.statusCode}');
+      if (response.statusCode == 201 || response.statusCode == 200) {
+        return jsonDecode(response.body) as Map<String, dynamic>;
       }
-    } catch (e) {
-      throw Exception('Registration error: $e');
+      throw ApiHttpException(
+        response.statusCode,
+        _extractErrorMessage(response, 'Registration failed'),
+      );
+    } on TimeoutException {
+      throw Exception('Registration request timed out.');
     }
   }
 
   Future<Map<String, dynamic>> loginUser(Map<String, dynamic> credentials) async {
     try {
-      final response = await http.post(
-        Uri.parse('$baseUrl/auth/login'),
-        headers: headers,
-        body: jsonEncode(credentials),
-      );
+      final response = await _httpClient
+          .post(
+            Uri.parse('$baseUrl/api/v1/auth/login'),
+            headers: await _buildHeaders(authenticated: false),
+            body: jsonEncode(credentials),
+          )
+          .timeout(const Duration(seconds: 15));
 
       if (response.statusCode == 200) {
-        return jsonDecode(response.body);
-      } else {
-        throw Exception('Failed to login: ${response.statusCode}');
+        final data = jsonDecode(response.body) as Map<String, dynamic>;
+        final access = data['access_token'] as String?;
+        if (access != null && access.isNotEmpty) {
+          await TokenStorage.instance.saveSession(
+            accessToken: access,
+            refreshToken: data['refresh_token'] as String?,
+            cloudUserId: (data['user_id'] as num?)?.toInt(),
+            userUuid: data['user_uuid'] as String?,
+          );
+        }
+        return data;
       }
-    } catch (e) {
-      throw Exception('Login error: $e');
+      throw ApiHttpException(
+        response.statusCode,
+        _extractErrorMessage(response, 'Invalid email or password'),
+      );
+    } on TimeoutException {
+      throw Exception('Login request timed out.');
     }
   }
+
+  Future<Map<String, dynamic>> getMyProfile() async {
+    final response = await _sendAuthenticated(
+      'GET',
+      '/api/v1/auth/me',
+      timeout: const Duration(seconds: 12),
+    );
+    if (response.statusCode == 200) {
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    }
+    throw Exception(_extractErrorMessage(response, 'Failed to load profile'));
+  }
+
+  Future<Map<String, dynamic>> updateMyProfile(Map<String, dynamic> profileData) async {
+    final response = await _sendAuthenticated(
+      'PUT',
+      '/api/v1/auth/me',
+      body: profileData,
+      timeout: const Duration(seconds: 12),
+    );
+    if (response.statusCode == 200) {
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    }
+    throw Exception(_extractErrorMessage(response, 'Failed to update profile'));
+  }
+
+  // ── Synchronization ─────────────────────────────────────────────────────────
+
+  Future<Map<String, dynamic>> syncData(Map<String, dynamic> syncPayload) async {
+    try {
+      final response = await _sendAuthenticated(
+        'POST',
+        '/api/v1/sync',
+        body: syncPayload,
+        timeout: const Duration(seconds: 30),
+      );
+      if (response.statusCode == 200) {
+        return jsonDecode(response.body) as Map<String, dynamic>;
+      }
+      throw Exception(_extractErrorMessage(response, 'Sync failed'));
+    } on TimeoutException {
+      throw Exception('Server connection timed out while syncing.');
+    }
+  }
+
+  // ── Unified Clinical Analytics & AI / ML ────────────────────────────────────
+
+  Future<Map<String, dynamic>> getAnalyticsSummary({
+    DateTime? startDate,
+    DateTime? endDate,
+  }) async {
+    final params = <String>[];
+    if (startDate != null) {
+      params.add('start_date=${_isoDate(startDate)}');
+    }
+    if (endDate != null) {
+      params.add('end_date=${_isoDate(endDate)}');
+    }
+    final query = params.isEmpty ? '' : '?${params.join('&')}';
+    final response = await _sendAuthenticated(
+      'GET',
+      '/api/v1/analytics/summary$query',
+      timeout: const Duration(seconds: 15),
+    );
+    if (response.statusCode == 200) {
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    }
+    throw Exception(_extractErrorMessage(response, 'Failed to load analytics'));
+  }
+
+  Future<Map<String, dynamic>> getAIRecommendations({
+    int? userId,
+    DateTime? startDate,
+    DateTime? endDate,
+  }) async {
+    try {
+      final payload = <String, dynamic>{
+        if (userId != null) 'user_id': userId,
+        if (startDate != null) 'start_date': _isoDate(startDate),
+        if (endDate != null) 'end_date': _isoDate(endDate),
+      };
+      final response = await _sendAuthenticated(
+        'POST',
+        '/api/v1/ai/recommendations',
+        body: payload,
+        timeout: const Duration(seconds: 25),
+      );
+      if (response.statusCode == 200) {
+        return jsonDecode(response.body) as Map<String, dynamic>;
+      }
+      throw Exception(_extractErrorMessage(response, 'Failed to generate AI insights'));
+    } on TimeoutException {
+      throw Exception('AI analysis request timed out.');
+    }
+  }
+
+  Future<Map<String, dynamic>> getUserRiskAssessment(int cloudUserId) async {
+    final response = await _sendAuthenticated(
+      'POST',
+      '/api/v1/ml/user-risk/$cloudUserId',
+      timeout: const Duration(seconds: 15),
+    );
+    if (response.statusCode == 200) {
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    }
+    throw Exception(_extractErrorMessage(response, 'Failed to get risk assessment'));
+  }
+
+  Future<Map<String, dynamic>> predictComplicationRisk(
+    Map<String, dynamic> monitoringData,
+  ) async {
+    final response = await _sendAuthenticated(
+      'POST',
+      '/api/v1/ml/predict-risk',
+      body: monitoringData,
+      timeout: const Duration(seconds: 15),
+    );
+    if (response.statusCode == 200) {
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    }
+    throw Exception(_extractErrorMessage(response, 'Failed to predict risk'));
+  }
+
+  static String _isoDate(DateTime d) =>
+      '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
 }
