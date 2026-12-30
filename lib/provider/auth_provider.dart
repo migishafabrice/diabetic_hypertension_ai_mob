@@ -30,6 +30,10 @@ class AuthNotifier extends StateNotifier<LocalUser?> {
   final Completer<void> _initCompleter = Completer<void>();
   bool _isInitialized = false;
 
+  /// Kept in memory only, after signing in offline: it lets this phone sign in to the
+  /// cloud by itself once there is a connection. Cleared by then, or on sign-out.
+  String? _offlinePassword;
+
   AuthNotifier(
     this._ref, {
     UserDao? userDao,
@@ -81,6 +85,7 @@ class AuthNotifier extends StateNotifier<LocalUser?> {
     }
 
     final localUser = await _userDao.getUserByUsername(cleanUsername);
+    _offlinePassword = null;
 
     if (cloudLogin != null) {
       final cloudUserId = (cloudLogin['user_id'] as num?)?.toInt();
@@ -145,16 +150,20 @@ class AuthNotifier extends StateNotifier<LocalUser?> {
     // 2. Offline-first fallback for already-provisioned local account
     if (localUser != null) {
       if (verifyPassword(password, localUser.password)) {
+        await _dropOtherSession(localUser);
         String? warning;
+        var retryLater = cloudStatus != 401;
         // The server is reachable but does not know this account: it was created
         // while offline, so register it now. Otherwise it could never sync.
         if (cloudStatus == 401 && localUser.cloudId == null) {
           try {
             final linked = await _registerInCloud(localUser, password);
             await _userDao.updateUser(linked);
+            await _keepPasswordIfNoSession(password);
             state = linked;
             return {'success': true, 'user': linked};
           } catch (e) {
+            retryLater = !_isRefusal(e);
             warning =
                 'Your data is saved on this phone only. Cloud backup failed: '
                 '${e.toString().replaceAll('Exception: ', '')}';
@@ -164,6 +173,7 @@ class AuthNotifier extends StateNotifier<LocalUser?> {
               'The server did not accept this password, so your data stays on this phone only. '
               'If you changed your password, sign in with the new one.';
         }
+        if (retryLater) _offlinePassword = password;
         state = localUser;
         return {
           'success': true,
@@ -181,8 +191,74 @@ class AuthNotifier extends StateNotifier<LocalUser?> {
     };
   }
 
+  static bool _isRefusal(Object error) =>
+      error is ApiHttpException && error.statusCode < 500 && error.statusCode != 429;
+
+  /// Without this, readings entered offline could be uploaded to the account of the
+  /// person who used this phone before and closed the app without signing out.
+  Future<void> _dropOtherSession(LocalUser user) async {
+    final sessionUser = await TokenStorage.instance.getCloudUserId();
+    if (user.cloudId == null || sessionUser != user.cloudId) {
+      await TokenStorage.instance.clearSession();
+    }
+  }
+
+  Future<void> _keepPasswordIfNoSession(String password) async {
+    final token = await TokenStorage.instance.getAccessToken();
+    if (token == null || token.isEmpty) _offlinePassword = password;
+  }
+
+  /// Signs in to the cloud after an offline sign-in, creating the cloud account if it
+  /// was made offline. Does nothing if that is not needed. Throws when it fails.
+  Future<void> restoreCloudSession() async {
+    final user = state;
+    final password = _offlinePassword;
+    if (user?.id == null || password == null) return;
+    bool stillSignedIn() =>
+        mounted && state?.id == user!.id && _offlinePassword == password;
+
+    try {
+      int? cloudId;
+      String? userUuid;
+      try {
+        final login = await _apiService.loginUser(
+          {'username': user!.username, 'password': password},
+          stillWanted: stillSignedIn,
+        );
+        cloudId = (login['user_id'] as num?)?.toInt();
+        userUuid = login['user_uuid'] as String?;
+      } on ApiHttpException catch (e) {
+        if (e.statusCode != 401 || user!.cloudId != null || !stillSignedIn()) rethrow;
+        final linked = await _registerInCloud(
+          state!,
+          password,
+          stillWanted: stillSignedIn,
+        );
+        cloudId = linked.cloudId;
+        userUuid = linked.userUuid;
+      }
+      if (!stillSignedIn()) return;
+      final updated = state!.copyWith(cloudId: cloudId, userUuid: userUuid, isSynced: 1);
+      await _userDao.updateUser(updated);
+      if (!stillSignedIn()) return;
+      final token = await TokenStorage.instance.getAccessToken();
+      if (token != null && token.isNotEmpty) _offlinePassword = null;
+      state = updated;
+    } catch (e) {
+      if (!_isRefusal(e)) rethrow;
+      if (stillSignedIn()) _offlinePassword = null;
+      throw ApiUnauthorizedException(
+        'Cloud backup is off: $e. Please sign out and sign in again.',
+      );
+    }
+  }
+
   /// Creates the account on the server, signs in, and returns it linked to its cloud ID.
-  Future<LocalUser> _registerInCloud(LocalUser user, String password) async {
+  Future<LocalUser> _registerInCloud(
+    LocalUser user,
+    String password, {
+    bool Function()? stillWanted,
+  }) async {
     final optional = <String, String?>{
       'function': user.function,
       'address': user.address,
@@ -206,7 +282,10 @@ class AuthNotifier extends StateNotifier<LocalUser?> {
       isSynced: 1,
     );
     try {
-      await _apiService.loginUser({'username': user.username, 'password': password});
+      await _apiService.loginUser(
+        {'username': user.username, 'password': password},
+        stillWanted: stillWanted,
+      );
     } catch (e) {
       // The account exists; the next sign-in will fetch tokens.
       debugPrint('Cloud sign-in after registration deferred: $e');
@@ -255,6 +334,9 @@ class AuthNotifier extends StateNotifier<LocalUser?> {
         isSynced: 0,
       );
 
+      // Whoever used this phone before may still have a session here
+      await TokenStorage.instance.clearSession();
+      _offlinePassword = null;
       var offline = false;
       try {
         newUser = await _registerInCloud(newUser, password);
@@ -274,6 +356,7 @@ class AuthNotifier extends StateNotifier<LocalUser?> {
 
       final userId = await _userDao.insertUser(newUser);
       newUser = newUser.copyWith(id: userId);
+      await _keepPasswordIfNoSession(password);
       state = newUser;
       return {'success': true, 'user': newUser, if (offline) 'offline': true};
     } catch (e) {
@@ -283,6 +366,7 @@ class AuthNotifier extends StateNotifier<LocalUser?> {
   }
 
   Future<void> logout() async {
+    _offlinePassword = null;
     final refreshToken = await TokenStorage.instance.getRefreshToken();
     await TokenStorage.instance.clearSession();
     if (refreshToken != null && refreshToken.isNotEmpty) {
@@ -327,6 +411,7 @@ class AuthNotifier extends StateNotifier<LocalUser?> {
         password: BCrypt.hashpw(newPassword, BCrypt.gensalt()),
       );
       await _userDao.updateUser(updated);
+      if (_offlinePassword != null) _offlinePassword = newPassword;
       state = updated;
       return {'success': true};
     } catch (e) {

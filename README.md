@@ -56,3 +56,19 @@ flutter test integration_test/encrypted_database_test.dart
 ```
 
 The desktop builds are for development only and do not encrypt.
+
+## Online and offline
+
+A banner on every screen says whether the app is online. Online means that the DiaCare server
+answers, not only that Wi-Fi is on. Tapping the banner checks again and syncs.
+
+- **Offline:** entries are saved on the phone and counted in the banner. The AI Coach shows the last
+  cloud analysis if it includes every reading. Otherwise it shows one worked out on the phone, so
+  an old analysis never hides a new warning.
+- **Online:** entries upload about 2 seconds after they are saved, and waiting ones as soon as the
+  server answers again. The app then gets the cloud analysis of the last 7 days and stores it, at
+  most once every 5 minutes, because each one can use the Gemini quota.
+
+After an offline sign-in, the password stays in memory until the app has signed in to the cloud.
+It is never written to the phone. If the app is closed first, the entries upload after the next
+sign-in with a connection.

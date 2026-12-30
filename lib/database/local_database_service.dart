@@ -19,7 +19,7 @@ class LocalDatabaseService {
 
   LocalDatabaseService._privateConstructor();
 
-  static const int _schemaVersion = 10;
+  static const int _schemaVersion = 11;
 
   @visibleForTesting
   static Future<void> setCustomPathForTesting(String? dbPath) async {
@@ -260,6 +260,20 @@ class LocalDatabaseService {
         FOREIGN KEY (userid) REFERENCES profiles (id) ON DELETE CASCADE
       )
     ''');
+
+    // Analyses made in the cloud, kept for offline use
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS cloud_analysis (
+        userid INTEGER NOT NULL,
+        start_date TEXT NOT NULL,
+        end_date TEXT NOT NULL,
+        data_version TEXT NOT NULL,
+        result_json TEXT NOT NULL,
+        analyzed_at TEXT NOT NULL,
+        PRIMARY KEY (userid, start_date, end_date),
+        FOREIGN KEY (userid) REFERENCES profiles (id) ON DELETE CASCADE
+      )
+    ''');
   }
 
   Future<void> _onCreate(Database db, int version) async {
@@ -369,6 +383,7 @@ class LocalDatabaseService {
     final db = await database;
     await db.transaction((txn) async {
       for (final table in const [
+        'cloud_analysis',
         'medication_intake',
         'medication_prescriptions',
         'bloodpressure',

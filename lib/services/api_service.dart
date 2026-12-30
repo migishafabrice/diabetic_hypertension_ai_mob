@@ -141,8 +141,13 @@ class ApiService {
       }
     }
 
+    final account = await TokenStorage.instance.getCloudUserId();
     var response = await execute();
     if (response.statusCode == 401) {
+      // Never resend one patient's data with the session of another who signed in meanwhile
+      if (await TokenStorage.instance.getCloudUserId() != account) {
+        throw const ApiUnauthorizedException();
+      }
       // Another request may have refreshed the session while this one was on its way
       final current = (await _buildHeaders())['Authorization'];
       final alreadyRefreshed = current != null && current != sentAuthorization;
@@ -173,6 +178,21 @@ class ApiService {
     return '$fallback (HTTP ${response.statusCode})';
   }
 
+  /// Whether the DiaCare server itself answers. Being on Wi-Fi is not enough:
+  /// the network may have no internet, or show its own sign-in page.
+  Future<bool> isServerReachable() async {
+    try {
+      final response = await _httpClient
+          .get(Uri.parse('$baseUrl/'), headers: const {'Accept': 'application/json'})
+          .timeout(const Duration(seconds: 10));
+      if (response.statusCode != 200) return false;
+      final body = jsonDecode(response.body);
+      return body is Map && body['status'] == 'healthy';
+    } catch (_) {
+      return false;
+    }
+  }
+
   // ── Authentication ──────────────────────────────────────────────────────────
 
   Future<Map<String, dynamic>> registerUser(Map<String, dynamic> userData) async {
@@ -197,7 +217,11 @@ class ApiService {
     }
   }
 
-  Future<Map<String, dynamic>> loginUser(Map<String, dynamic> credentials) async {
+  /// The session is kept only if [stillWanted] says so when the answer arrives.
+  Future<Map<String, dynamic>> loginUser(
+    Map<String, dynamic> credentials, {
+    bool Function()? stillWanted,
+  }) async {
     try {
       final response = await _httpClient
           .post(
@@ -209,7 +233,7 @@ class ApiService {
 
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body) as Map<String, dynamic>;
-        await _saveSession(data);
+        if (stillWanted?.call() ?? true) await _saveSession(data);
         return data;
       }
       throw ApiHttpException(
@@ -330,7 +354,10 @@ class ApiService {
       if (response.statusCode == 200) {
         return jsonDecode(response.body) as Map<String, dynamic>;
       }
-      throw Exception(_extractErrorMessage(response, 'Sync failed'));
+      throw ApiHttpException(
+        response.statusCode,
+        _extractErrorMessage(response, 'Sync failed'),
+      );
     } on TimeoutException {
       throw Exception('Server connection timed out while syncing.');
     }

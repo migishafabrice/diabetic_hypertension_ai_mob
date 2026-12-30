@@ -1,3 +1,5 @@
+import 'package:sqflite_sqlcipher/sqflite.dart';
+
 import '../models/local_blood_pressure.dart';
 import '../models/local_blood_sugar.dart';
 import '../models/local_body_measurement.dart';
@@ -12,12 +14,24 @@ import 'blood_pressure_dao.dart';
 import 'blood_sugar_dao.dart';
 import 'body_measurement_dao.dart';
 import 'food_intake_dao.dart';
+import 'local_database_service.dart';
 import 'medication_dao.dart';
 import 'medication_intake_dao.dart';
 import 'physical_activity_dao.dart';
 import 'symptom_dao.dart';
 
 class SyncService {
+  static const _healthTables = [
+    'bloodsugar',
+    'bloodpressure',
+    'food_intake',
+    'physical_activity',
+    'medication_prescriptions',
+    'medication_intake',
+    'body_measurements',
+    'symptoms',
+  ];
+
   final BloodPressureDao _bloodPressureDao = BloodPressureDao();
   final BloodSugarDao _bloodSugarDao = BloodSugarDao();
   final PhysicalActivityDao _physicalActivityDao = PhysicalActivityDao();
@@ -31,6 +45,92 @@ class SyncService {
   SyncService({ApiService? apiService})
       : _apiService = apiService ?? ApiService();
 
+  /// Records on this phone that the cloud does not have yet, as UUID -> time of last change.
+  Future<Map<String, String>> pendingChanges(int localUserId) async {
+    final db = await LocalDatabaseService.instance.database;
+    final pending = <String, String>{};
+    for (final table in _healthTables) {
+      final rows = await db.query(
+        table,
+        columns: ['record_uuid', 'updated_at', 'sync_status'],
+        where: 'userid = ? AND sync_status IN (0, 2)',
+        whereArgs: [localUserId],
+      );
+      for (final row in rows) {
+        pending['${row['record_uuid']}'] = '${row['updated_at']}/${row['sync_status']}';
+      }
+    }
+    return pending;
+  }
+
+  /// Changes whenever a synced record is added, changed or removed.
+  Future<String> dataVersion(int localUserId) async {
+    final db = await LocalDatabaseService.instance.database;
+    final parts = <String>[];
+    for (final table in _healthTables) {
+      final row = (await db.rawQuery(
+        'SELECT COUNT(*) AS n, MAX(updated_at) AS latest FROM $table '
+        'WHERE userid = ? AND sync_status != 2',
+        [localUserId],
+      ))
+          .first;
+      parts.add('${row['n']}@${row['latest'] ?? ''}');
+    }
+    return parts.join('|');
+  }
+
+  /// Full rows the user added or edited after [before] was taken.
+  Future<List<(String, Map<String, Object?>)>> _rowsChangedSince(
+    Map<String, String> before,
+    int localUserId,
+  ) async {
+    final db = await LocalDatabaseService.instance.database;
+    final changed = <(String, Map<String, Object?>)>[];
+    for (final table in _healthTables) {
+      final rows = await db.query(
+        table,
+        where: 'userid = ? AND sync_status = 0',
+        whereArgs: [localUserId],
+      );
+      for (final row in rows) {
+        if (before['${row['record_uuid']}'] != '${row['updated_at']}/0') {
+          changed.add((table, row));
+        }
+      }
+    }
+    return changed;
+  }
+
+  /// Puts back edits made while the server was answering, so the next sync sends them.
+  Future<void> _restoreRows(
+    List<(String, Map<String, Object?>)> rows,
+    String serverTimestamp,
+  ) async {
+    if (rows.isEmpty) return;
+    final db = await LocalDatabaseService.instance.database;
+    // The server ignores edits that look older than its own copy
+    final afterServer = DateTime.tryParse(serverTimestamp)
+        ?.toUtc()
+        .add(const Duration(milliseconds: 1));
+    for (final (table, row) in rows) {
+      final editedAt = DateTime.tryParse('${row['updated_at']}')?.toUtc();
+      final useServerTime =
+          afterServer != null && (editedAt == null || editedAt.isBefore(afterServer));
+      await db.update(
+        table,
+        {
+          ...row,
+          if (useServerTime) 'updated_at': afterServer.toIso8601String(),
+        }
+          ..remove('id')
+          ..remove('cloud_id'),
+        where: 'userid = ? AND record_uuid = ?',
+        whereArgs: [row['userid'], row['record_uuid']],
+        conflictAlgorithm: ConflictAlgorithm.ignore,
+      );
+    }
+  }
+
   Future<Map<String, dynamic>> syncAll(int localUserId) async {
     final token = await TokenStorage.instance.getAccessToken();
     if (token == null || token.isEmpty) {
@@ -39,14 +139,17 @@ class SyncService {
       );
     }
 
+    final before = await pendingChanges(localUserId);
     final syncPayload = await buildSyncPayload(localUserId);
     final response = await _apiService.syncData(syncPayload);
 
     if (response['success'] == true || response['synced_ids'] != null) {
-      await applyServerResponse(response, localUserId);
       final serverTs =
           response['server_timestamp'] as String? ??
           DateTime.now().toUtc().toIso8601String();
+      final editedMeanwhile = await _rowsChangedSince(before, localUserId);
+      await applyServerResponse(response, localUserId);
+      await _restoreRows(editedMeanwhile, serverTs);
       await TokenStorage.instance.saveLastSyncedAt(localUserId, serverTs);
 
       final rejected = _asStringMap(response['rejected']);

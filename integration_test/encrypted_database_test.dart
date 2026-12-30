@@ -44,7 +44,7 @@ void main() {
     // Screens open the database at the same moment
     final opened = await Future.wait([for (var i = 0; i < 4; i++) service.database]);
     expect(opened.toSet(), hasLength(1));
-    expect(await opened.first.getVersion(), 10);
+    expect(await opened.first.getVersion(), 11);
     expect((await opened.first.query('profiles')).single['username'], 'visible-name');
     expect(await opened.first.query('bloodpressure'), isEmpty);
 

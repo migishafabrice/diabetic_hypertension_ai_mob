@@ -15,6 +15,7 @@ import 'provider/auth_provider.dart';
 import 'provider/sync_provider.dart';
 import 'services/api_service.dart';
 import 'services/token_storage.dart';
+import 'widgets/connection_banner.dart';
 
 final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
 
@@ -89,6 +90,9 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.resumed) {
+      ref.read(syncProvider.notifier).setForeground(state == AppLifecycleState.resumed);
+    }
     if (state == AppLifecycleState.paused) {
       if (ref.read(authProvider) != null) {
         TokenStorage.instance.savePausedAt(DateTime.now());
@@ -124,6 +128,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
       title: 'DiaCare',
       navigatorKey: navigatorKey,
       debugShowCheckedModeBanner: false,
+      builder: (context, child) => WithConnectionBanner(child: child!),
       theme: ThemeData(
         primarySwatch: Colors.green,
         colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF2E7D32)),

@@ -218,6 +218,17 @@ class _AIRecommendationsScreenState
       }
     });
 
+    // Back online: replace the offline analysis with a new one from the cloud
+    ref.listen<SyncState>(syncProvider, (previous, next) {
+      final shown = ref.read(aiRecommendationsProvider).valueOrNull;
+      if (next.status == SyncStatus.success &&
+          previous?.status != SyncStatus.success &&
+          shown != null &&
+          shown.source != AnalysisSource.cloud) {
+        _loadRecommendations();
+      }
+    });
+
     return Scaffold(
       backgroundColor: const Color(0xFFF5F5F5),
       body: Stack(
@@ -554,6 +565,8 @@ class _AIRecommendationsScreenState
             _buildRedFlagBanner(result.redFlags),
             const SizedBox(height: 16),
           ],
+          _buildSourceNote(result),
+          const SizedBox(height: 12),
           _buildCdriHeroCard(result),
           const SizedBox(height: 18),
           _buildCategoryTabs(),
@@ -587,6 +600,46 @@ class _AIRecommendationsScreenState
           ),
         ],
       ),
+    );
+  }
+
+  /// Tells the user where this analysis was made, and how recent it is.
+  Widget _buildSourceNote(AiAnalysisResult result) {
+    final when = result.analyzedAt == null
+        ? ''
+        : '${_dateFormat.format(result.analyzedAt!)}, ${_timeFormat.format(result.analyzedAt!)}';
+    final (icon, text) = switch (result.source) {
+      AnalysisSource.cloud => (
+          Icons.cloud_done_outlined,
+          result.missingReadings
+              ? 'Cloud analysis, $when. Some readings on this phone are not in the cloud yet, '
+                  'so they are not included.'
+              : 'Cloud analysis, $when. Saved on this phone for offline use.',
+        ),
+      AnalysisSource.storedCloud => (
+          Icons.cloud_download_outlined,
+          'Saved cloud analysis from $when, for '
+              '${_dateFormat.format(result.startDate!)} to ${_dateFormat.format(result.endDate!)}. '
+              'It includes all your readings.',
+        ),
+      AnalysisSource.phone => (
+          Icons.phone_android,
+          'Worked out on this phone from all your readings. '
+              'The cloud analysis will replace it when you are online.',
+        ),
+    };
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Icon(icon, size: 16, color: const Color(0xFF64748B)),
+        const SizedBox(width: 6),
+        Expanded(
+          child: Text(
+            text,
+            style: const TextStyle(fontSize: 12, color: Color(0xFF64748B), height: 1.35),
+          ),
+        ),
+      ],
     );
   }
 

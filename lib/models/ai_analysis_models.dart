@@ -31,7 +31,19 @@ class AiAnalysisRequest {
   }
 }
 
+/// Where an analysis shown to the user was made.
+enum AnalysisSource { cloud, storedCloud, phone }
+
 class AiAnalysisResult {
+  final AnalysisSource source;
+  final DateTime? analyzedAt;
+
+  /// The dates a stored analysis covers.
+  final DateTime? startDate;
+  final DateTime? endDate;
+
+  /// Some readings on this phone had not reached the cloud when it was made.
+  final bool missingReadings;
   final String provider;
   final String? model;
   final bool insufficientData;
@@ -48,6 +60,11 @@ class AiAnalysisResult {
   final ConfidenceInfo confidence;
 
   const AiAnalysisResult({
+    this.source = AnalysisSource.phone,
+    this.analyzedAt,
+    this.startDate,
+    this.endDate,
+    this.missingReadings = false,
     required this.provider,
     this.model,
     this.insufficientData = false,
@@ -93,6 +110,11 @@ class AiAnalysisResult {
     Map<String, dynamic> json, {
     String provider = 'gemini',
     String? model,
+    AnalysisSource source = AnalysisSource.cloud,
+    DateTime? analyzedAt,
+    DateTime? startDate,
+    DateTime? endDate,
+    bool missingReadings = false,
   }) {
     final factors = _parseStringList(
       json['contributingFactors'] ?? json['contributing_factors'],
@@ -134,6 +156,11 @@ class AiAnalysisResult {
         json['insufficientData'] == true || json['insufficient_data'] == true;
 
     return AiAnalysisResult(
+      source: source,
+      analyzedAt: analyzedAt,
+      startDate: startDate,
+      endDate: endDate,
+      missingReadings: missingReadings,
       provider: (json['provider'] as String?) ?? provider,
       model: (json['model'] as String?) ?? model,
       insufficientData: insufficientData,

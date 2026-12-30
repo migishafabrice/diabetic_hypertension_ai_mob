@@ -6,6 +6,7 @@ import '../services/ai_analysis_repository.dart';
 import '../services/ai_exceptions.dart';
 import '../services/ai_logger.dart';
 import 'auth_provider.dart';
+import 'sync_provider.dart';
 
 final aiAnalysisRepositoryProvider = Provider<AiAnalysisRepository>((ref) {
   return AiAnalysisRepository();
@@ -68,13 +69,20 @@ class AiRecommendationsNotifier
     state = const AsyncValue.loading();
 
     try {
+      // Upload new readings first, so the cloud analysis includes them
+      final sync = _ref.read(syncProvider);
+      if (sync.isOnline && sync.pendingCount > 0) {
+        await _ref.read(syncProvider.notifier).syncNow(user.id!, silent: true);
+        if (!mounted || _ref.read(authProvider)?.id != user.id) return;
+      }
       final repository = _ref.read(aiAnalysisRepositoryProvider);
       final result = await repository.getRecommendations(
         user,
         startDate: _startDate,
         endDate: _endDate,
+        useCloud: !_ref.read(syncProvider).isOffline,
       );
-      if (mounted) {
+      if (mounted && _ref.read(authProvider)?.id == user.id) {
         state = AsyncValue.data(result);
       }
     } on AiServiceException catch (error, stackTrace) {
