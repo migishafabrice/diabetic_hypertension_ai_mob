@@ -2,10 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../models/local_blood_pressure.dart';
-import '../../provider/authProvider.dart';
-import '../../provider/bloodPressureProvider.dart';
+import '../../provider/auth_provider.dart';
+import '../../provider/blood_pressure_provider.dart';
 import '../../widgets/components.dart';
-import '../../widgets/datePicker.dart';
+import '../../widgets/date_picker.dart';
 import 'entry_common.dart';
 
 class BloodPressureEntry extends ConsumerStatefulWidget {

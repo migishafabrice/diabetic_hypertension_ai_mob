@@ -1,4 +1,4 @@
-import 'package:diacare/provider/authProvider.dart';
+import 'package:diacare/provider/auth_provider.dart';
 import 'package:diacare/services/clinical_scoring_service.dart';
 import 'package:diacare/widgets/app_bottom_nav.dart';
 import 'package:diacare/widgets/components.dart';

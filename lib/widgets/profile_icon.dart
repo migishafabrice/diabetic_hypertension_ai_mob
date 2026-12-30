@@ -1,9 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/lifestyle_constants.dart';
-import '../provider/authProvider.dart';
+import '../provider/auth_provider.dart';
+import '../widgets/account_dialogs.dart';
 import '../widgets/components.dart';
-import '../widgets/datePicker.dart';
+import '../widgets/date_picker.dart';
 import '../widgets/lifestyle_dropdown.dart';
 
 class ProfileIcon extends ConsumerWidget {
@@ -19,7 +20,7 @@ class ProfileIcon extends ConsumerWidget {
     );
   }
 
-  void _showProfileModal(BuildContext context, WidgetRef ref) {
+  void _showProfileModal(BuildContext pageContext, WidgetRef ref) {
     final user = ref.read(authProvider);
     if (user == null) return;
 
@@ -38,7 +39,7 @@ class ProfileIcon extends ConsumerWidget {
     bool isEditing = false;
 
     showModalBottomSheet<void>(
-      context: context,
+      context: pageContext,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
@@ -127,6 +128,35 @@ class ProfileIcon extends ConsumerWidget {
                             fontWeight: FontWeight.bold,
                           ),
                         ),
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          TextButton(
+                            onPressed: () {
+                              Navigator.pop(modalContext);
+                              showDialog<void>(
+                                context: pageContext,
+                                builder: (_) => const ChangePasswordDialog(),
+                              );
+                            },
+                            child: const Text('Change Password'),
+                          ),
+                          TextButton(
+                            style: TextButton.styleFrom(
+                              foregroundColor: Colors.red[700],
+                            ),
+                            onPressed: () {
+                              Navigator.pop(modalContext);
+                              showDialog<void>(
+                                context: pageContext,
+                                builder: (_) => const DeleteAccountDialog(),
+                              );
+                            },
+                            child: const Text('Delete Account'),
+                          ),
+                        ],
                       ),
                       const SizedBox(height: 16),
                     ] else ...[

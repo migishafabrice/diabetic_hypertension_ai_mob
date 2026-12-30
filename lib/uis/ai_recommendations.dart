@@ -6,9 +6,9 @@ import 'package:lottie/lottie.dart';
 import 'package:shimmer/shimmer.dart';
 
 import '../models/ai_analysis_models.dart';
-import '../provider/aiProvider.dart';
-import '../provider/authProvider.dart';
-import '../provider/syncProvider.dart';
+import '../provider/ai_provider.dart';
+import '../provider/auth_provider.dart';
+import '../provider/sync_provider.dart';
 import '../services/ai_exceptions.dart';
 import '../widgets/app_bottom_nav.dart';
 import '../widgets/components.dart';

@@ -5,7 +5,7 @@ import '../models/local_user.dart';
 import '../services/ai_analysis_repository.dart';
 import '../services/ai_exceptions.dart';
 import '../services/ai_logger.dart';
-import 'authProvider.dart';
+import 'auth_provider.dart';
 
 final aiAnalysisRepositoryProvider = Provider<AiAnalysisRepository>((ref) {
   return AiAnalysisRepository();

@@ -8,16 +8,16 @@ import '../database/user_dao.dart';
 import '../models/local_user.dart';
 import '../services/api_service.dart';
 import '../services/token_storage.dart';
-import 'aiProvider.dart';
-import 'bloodPressureProvider.dart';
-import 'bloodSugarProvider.dart';
-import 'bodyMeasurementProvider.dart';
-import 'exerciseProvider.dart';
-import 'foodProvider.dart';
-import 'medicationIntakeProvider.dart';
-import 'medicationProvider.dart';
-import 'symptomProvider.dart';
-import 'syncProvider.dart';
+import 'ai_provider.dart';
+import 'blood_pressure_provider.dart';
+import 'blood_sugar_provider.dart';
+import 'body_measurement_provider.dart';
+import 'exercise_provider.dart';
+import 'food_provider.dart';
+import 'medication_intake_provider.dart';
+import 'medication_provider.dart';
+import 'symptom_provider.dart';
+import 'sync_provider.dart';
 
 final authProvider = StateNotifierProvider<AuthNotifier, LocalUser?>((ref) {
   return AuthNotifier(ref);
@@ -159,6 +159,10 @@ class AuthNotifier extends StateNotifier<LocalUser?> {
                 'Your data is saved on this phone only. Cloud backup failed: '
                 '${e.toString().replaceAll('Exception: ', '')}';
           }
+        } else if (cloudStatus == 401) {
+          warning =
+              'The server did not accept this password, so your data stays on this phone only. '
+              'If you changed your password, sign in with the new one.';
         }
         state = localUser;
         return {
@@ -279,7 +283,16 @@ class AuthNotifier extends StateNotifier<LocalUser?> {
   }
 
   Future<void> logout() async {
+    final refreshToken = await TokenStorage.instance.getRefreshToken();
     await TokenStorage.instance.clearSession();
+    if (refreshToken != null && refreshToken.isNotEmpty) {
+      // Do not make the user wait for the server, or fail when offline
+      unawaited(
+        _apiService.logout(refreshToken).catchError(
+              (Object e) => debugPrint('Cloud sign-out skipped: $e'),
+            ),
+      );
+    }
     // Clear every in-memory health provider to prevent cross-account data bleed
     _ref.read(bloodSugarProvider.notifier).clearEntries();
     _ref.read(bloodPressureProvider.notifier).clearEntries();
@@ -292,6 +305,62 @@ class AuthNotifier extends StateNotifier<LocalUser?> {
     _ref.read(aiRecommendationsProvider.notifier).clear();
     _ref.read(syncProvider.notifier).resetState();
     state = null;
+  }
+
+  /// Changes the password on the server (signing out other devices) and on this phone.
+  Future<Map<String, dynamic>> changePassword({
+    required String currentPassword,
+    required String newPassword,
+  }) async {
+    final user = state;
+    if (user?.id == null) return {'success': false, 'error': 'Please sign in again.'};
+    if (newPassword.length < 8) {
+      return {'success': false, 'error': 'Password must be at least 8 characters long.'};
+    }
+    try {
+      if (user!.cloudId != null) {
+        await _apiService.changePassword(currentPassword, newPassword);
+      } else if (!verifyPassword(currentPassword, user.password)) {
+        return {'success': false, 'error': 'Incorrect password'};
+      }
+      final updated = user.copyWith(
+        password: BCrypt.hashpw(newPassword, BCrypt.gensalt()),
+      );
+      await _userDao.updateUser(updated);
+      state = updated;
+      return {'success': true};
+    } catch (e) {
+      return {'success': false, 'error': _accountError(e)};
+    }
+  }
+
+  /// Permanently deletes the account and its records, on the server first and
+  /// then on this phone, and signs out.
+  Future<Map<String, dynamic>> deleteAccount(String password) async {
+    final user = state;
+    if (user?.id == null) return {'success': false, 'error': 'Please sign in again.'};
+    try {
+      if (user!.cloudId != null) {
+        await _apiService.deleteAccount(password);
+      } else if (!verifyPassword(password, user.password)) {
+        return {'success': false, 'error': 'Incorrect password'};
+      }
+      await _userDao.deleteUser(user.id!);
+      await TokenStorage.instance.clearLastSyncedAt(user.id!);
+      await logout();
+      return {'success': true};
+    } catch (e) {
+      return {'success': false, 'error': _accountError(e)};
+    }
+  }
+
+  String _accountError(Object error) {
+    if (error is ApiHttpException) return error.message;
+    if (error is ApiUnauthorizedException) {
+      return 'Your session has expired. Please sign out, sign in again and retry.';
+    }
+    debugPrint('Account change failed: $error');
+    return 'Could not reach the server. Check your internet connection and try again.';
   }
 
   Future<Map<String, dynamic>> updateUser(LocalUser user) async {

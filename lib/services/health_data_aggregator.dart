@@ -1,6 +1,6 @@
 import '../models/ai_analysis_models.dart';
 import '../models/local_user.dart';
-import '../widgets/datePicker.dart';
+import '../widgets/date_picker.dart';
 import 'clinical_scoring_service.dart';
 
 /// Builds structured summaries from local SQLite using [ClinicalScoringService]

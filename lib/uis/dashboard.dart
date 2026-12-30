@@ -1,7 +1,7 @@
 import 'dart:io' show Platform;
 
-import 'package:diacare/provider/authProvider.dart';
-import 'package:diacare/provider/syncProvider.dart';
+import 'package:diacare/provider/auth_provider.dart';
+import 'package:diacare/provider/sync_provider.dart';
 import 'package:diacare/services/clinical_scoring_service.dart';
 import 'package:diacare/widgets/app_bottom_nav.dart';
 import 'package:diacare/widgets/components.dart';
@@ -135,7 +135,7 @@ class _DashboardState extends ConsumerState<Dashboard> {
                 ),
                 minimumSize: Size.zero,
                 tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                backgroundColor: Colors.white.withOpacity(0.2),
+                backgroundColor: Colors.white.withValues(alpha: 0.2),
               ),
               onPressed: () {
                 ScaffoldMessenger.of(context).hideCurrentSnackBar();
@@ -296,7 +296,7 @@ class _DashboardState extends ConsumerState<Dashboard> {
                             icon: const Icon(Icons.logout, color: Colors.white),
                             onPressed: () async {
                               await ref.read(authProvider.notifier).logout();
-                              if (mounted) {
+                              if (context.mounted) {
                                 Navigator.pushNamedAndRemoveUntil(
                                   context,
                                   '/Login',
@@ -423,7 +423,7 @@ class _DashboardState extends ConsumerState<Dashboard> {
             Container(
               padding: const EdgeInsets.all(6),
               decoration: BoxDecoration(
-                color: const Color(0xFF4CAF50).withOpacity(0.12),
+                color: const Color(0xFF4CAF50).withValues(alpha: 0.12),
                 borderRadius: BorderRadius.circular(8),
               ),
               child: Icon(icon, size: 18, color: const Color(0xFF2E7D32)),
@@ -479,7 +479,7 @@ class _DashboardState extends ConsumerState<Dashboard> {
         borderRadius: BorderRadius.circular(16),
         boxShadow: [
           BoxShadow(
-            color: Colors.grey.withOpacity(0.08),
+            color: Colors.grey.withValues(alpha: 0.08),
             blurRadius: 8,
             offset: const Offset(0, 2),
           ),
@@ -514,7 +514,7 @@ class _DashboardState extends ConsumerState<Dashboard> {
                             vertical: 4,
                           ),
                           decoration: BoxDecoration(
-                            color: badgeColor.withOpacity(0.12),
+                            color: badgeColor.withValues(alpha: 0.12),
                             borderRadius: BorderRadius.circular(20),
                           ),
                           child: Text(
@@ -954,7 +954,7 @@ class _DashboardState extends ConsumerState<Dashboard> {
             borderRadius: BorderRadius.circular(16),
             boxShadow: [
               BoxShadow(
-                color: Colors.grey.withOpacity(0.05),
+                color: Colors.grey.withValues(alpha: 0.05),
                 blurRadius: 8,
                 offset: const Offset(0, 2),
               ),
@@ -1147,7 +1147,7 @@ class _DashboardState extends ConsumerState<Dashboard> {
         borderRadius: BorderRadius.circular(16),
         boxShadow: [
           BoxShadow(
-            color: Colors.grey.withOpacity(0.05),
+            color: Colors.grey.withValues(alpha: 0.05),
             blurRadius: 8,
             offset: const Offset(0, 2),
           ),
@@ -1197,7 +1197,7 @@ class _DashboardState extends ConsumerState<Dashboard> {
         color: Colors.white,
         boxShadow: [
           BoxShadow(
-            color: Colors.grey.withOpacity(0.1),
+            color: Colors.grey.withValues(alpha: 0.1),
             blurRadius: 8,
             offset: const Offset(0, -2),
           ),
@@ -1239,7 +1239,7 @@ class _HealthMetricCard extends StatelessWidget {
         borderRadius: BorderRadius.circular(16),
         boxShadow: [
           BoxShadow(
-            color: Colors.grey.withOpacity(0.06),
+            color: Colors.grey.withValues(alpha: 0.06),
             blurRadius: 6,
             offset: const Offset(0, 2),
           ),
@@ -1255,7 +1255,7 @@ class _HealthMetricCard extends StatelessWidget {
               Container(
                 padding: const EdgeInsets.all(6),
                 decoration: BoxDecoration(
-                  color: color.withOpacity(0.1),
+                  color: color.withValues(alpha: 0.1),
                   shape: BoxShape.circle,
                 ),
                 child: Icon(icon, color: color, size: 18),
@@ -1267,7 +1267,7 @@ class _HealthMetricCard extends StatelessWidget {
                     vertical: 2,
                   ),
                   decoration: BoxDecoration(
-                    color: trendColor.withOpacity(0.1),
+                    color: trendColor.withValues(alpha: 0.1),
                     borderRadius: BorderRadius.circular(4),
                   ),
                   child: Text(
@@ -1401,7 +1401,7 @@ class _WeeklyActivityChart extends StatelessWidget {
           show: true,
           drawHorizontalLine: true,
           getDrawingHorizontalLine: (_) => FlLine(
-            color: Colors.grey.withOpacity(0.2),
+            color: Colors.grey.withValues(alpha: 0.2),
             strokeWidth: 1,
             dashArray: [4, 4],
           ),

@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:diacare/provider/authProvider.dart';
+import 'package:diacare/provider/auth_provider.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 

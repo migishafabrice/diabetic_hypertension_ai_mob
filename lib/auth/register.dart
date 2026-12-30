@@ -1,7 +1,7 @@
 import 'package:diacare/models/lifestyle_constants.dart';
-import 'package:diacare/provider/authProvider.dart';
+import 'package:diacare/provider/auth_provider.dart';
 import 'package:diacare/widgets/components.dart';
-import 'package:diacare/widgets/datePicker.dart';
+import 'package:diacare/widgets/date_picker.dart';
 import 'package:diacare/widgets/lifestyle_dropdown.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';

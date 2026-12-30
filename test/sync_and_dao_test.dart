@@ -1,13 +1,13 @@
 import 'package:diacare/database/blood_sugar_dao.dart';
 import 'package:diacare/database/food_intake_dao.dart';
-import 'package:diacare/database/localDatabaseService.dart';
+import 'package:diacare/database/local_database_service.dart';
 import 'package:diacare/database/sync_service.dart';
 import 'package:diacare/database/user_dao.dart';
 import 'package:diacare/models/local_blood_sugar.dart';
 import 'package:diacare/models/local_food_intake.dart';
 import 'package:diacare/models/local_user.dart';
 import 'package:diacare/services/token_storage.dart';
-import 'package:diacare/widgets/datePicker.dart';
+import 'package:diacare/widgets/date_picker.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 

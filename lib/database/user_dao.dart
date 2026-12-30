@@ -1,6 +1,6 @@
-import 'package:sqflite/sqflite.dart';
+import 'package:sqflite_sqlcipher/sqflite.dart';
 import '../models/local_user.dart';
-import 'localDatabaseService.dart';
+import 'local_database_service.dart';
 
 class UserDao {
   final LocalDatabaseService _dbService = LocalDatabaseService.instance;
@@ -62,10 +62,8 @@ class UserDao {
     );
   }
 
-  Future<int> deleteUser(int id) async {
-    final db = await _dbService.database;
-    return await db.delete('profiles', where: 'id = ?', whereArgs: [id]);
-  }
+  /// Permanently removes the user and all of their health records from this phone.
+  Future<void> deleteUser(int id) => _dbService.deleteUserData(id);
 
   Future<List<LocalUser>> getUnsyncedUsers() async {
     final db = await _dbService.database;

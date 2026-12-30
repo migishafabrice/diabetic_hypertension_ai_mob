@@ -1,6 +1,6 @@
-import 'package:sqflite/sqflite.dart';
+import 'package:sqflite_sqlcipher/sqflite.dart';
 import '../models/local_symptom.dart';
-import 'localDatabaseService.dart';
+import 'local_database_service.dart';
 
 class SymptomDao {
   final LocalDatabaseService _dbService = LocalDatabaseService.instance;

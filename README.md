@@ -24,3 +24,35 @@ flutter build apk --release --dart-define=BACKEND_API_URL=https://your-test-serv
 ```
 
 Use an `https://` address: the app sends passwords and health data. The `.env` file is not read by the app.
+
+## Signing key
+
+Without your own key, release builds are signed with this computer's debug key. Create a key before
+giving the app to testers, because a phone only accepts updates signed with the same key:
+
+```bash
+cd android
+keytool -genkeypair -v -keystore diacare-release.jks -alias diacare -keyalg RSA -keysize 2048 -validity 10000
+```
+
+Then create `android/key.properties`:
+
+```properties
+storeFile=diacare-release.jks
+storePassword=your-password
+keyAlias=diacare
+keyPassword=your-password
+```
+
+Git ignores both files. Keep a backup somewhere safe: a lost key cannot be replaced.
+
+## Data on the phone
+
+Health records are stored in an encrypted database (SQLCipher), and its key is kept in the phone's
+secure storage. To test this on a phone or emulator:
+
+```bash
+flutter test integration_test/encrypted_database_test.dart
+```
+
+The desktop builds are for development only and do not encrypt.

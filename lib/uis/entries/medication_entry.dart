@@ -3,11 +3,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../models/local_medication.dart';
 import '../../models/local_medication_intake.dart';
-import '../../provider/authProvider.dart';
-import '../../provider/medicationIntakeProvider.dart';
-import '../../provider/medicationProvider.dart';
+import '../../provider/auth_provider.dart';
+import '../../provider/medication_intake_provider.dart';
+import '../../provider/medication_provider.dart';
 import '../../widgets/components.dart';
-import '../../widgets/datePicker.dart';
+import '../../widgets/date_picker.dart';
 import 'entry_common.dart';
 
 class MedicationEntry extends ConsumerStatefulWidget {

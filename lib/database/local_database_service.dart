@@ -3,14 +3,17 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart';
 import 'package:path_provider/path_provider.dart';
-import 'package:sqflite/sqflite.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:sqflite_sqlcipher/sqflite.dart' as sqlcipher;
 import 'package:uuid/uuid.dart';
+
+import 'database_encryption.dart';
 
 class LocalDatabaseService {
   static final LocalDatabaseService instance =
       LocalDatabaseService._privateConstructor();
   static Database? _database;
+  static Future<Database>? _opening;
   static String? _customDbPathForTesting;
   static const Uuid _uuid = Uuid();
 
@@ -26,13 +29,20 @@ class LocalDatabaseService {
 
   Future<Database> get database async {
     if (_database != null && _database!.isOpen) return _database!;
-    _database = await _initDatabase();
-    return _database!;
+    // Screens load in parallel: open (and encrypt) the file only once
+    final opening = _opening ??= _initDatabase();
+    try {
+      return _database = await opening;
+    } finally {
+      if (identical(_opening, opening)) _opening = null;
+    }
   }
 
   Future<Database> _initDatabase() async {
-    if (!kIsWeb &&
-        (Platform.isWindows || Platform.isLinux || Platform.isMacOS)) {
+    // Computers (development and tests) use plain SQLite; phones use an encrypted file
+    final isDesktop = !kIsWeb &&
+        (Platform.isWindows || Platform.isLinux || Platform.isMacOS);
+    if (isDesktop) {
       sqfliteFfiInit();
       databaseFactory = databaseFactoryFfi;
     }
@@ -44,6 +54,23 @@ class LocalDatabaseService {
       final Directory documentsDirectory =
           await getApplicationDocumentsDirectory();
       dbPath = join(documentsDirectory.path, 'health_app.db');
+    }
+
+    if (!isDesktop && dbPath != inMemoryDatabasePath) {
+      final encryptedPath = '${withoutExtension(dbPath)}_encrypted.db';
+      final password = await DatabaseEncryption.prepare(
+        plainPath: dbPath,
+        encryptedPath: encryptedPath,
+      );
+      return await sqlcipher.openDatabase(
+        encryptedPath,
+        password: password,
+        version: _schemaVersion,
+        onConfigure: _onConfigure,
+        onCreate: _onCreate,
+        onUpgrade: _onUpgrade,
+        onOpen: _onOpen,
+      );
     }
 
     return await openDatabase(
@@ -335,6 +362,26 @@ class LocalDatabaseService {
     await db.execute(
       'CREATE UNIQUE INDEX IF NOT EXISTS idx_profiles_user_uuid ON profiles(user_uuid)',
     );
+  }
+
+  /// Permanently removes a user's profile and all of their records from this phone.
+  Future<void> deleteUserData(int userId) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      for (final table in const [
+        'medication_intake',
+        'medication_prescriptions',
+        'bloodpressure',
+        'bloodsugar',
+        'food_intake',
+        'physical_activity',
+        'body_measurements',
+        'symptoms',
+      ]) {
+        await txn.delete(table, where: 'userid = ?', whereArgs: [userId]);
+      }
+      await txn.delete('profiles', where: 'id = ?', whereArgs: [userId]);
+    });
   }
 
   Future<void> close() async {

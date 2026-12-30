@@ -1,4 +1,5 @@
-import 'package:diacare/provider/authProvider.dart';
+import 'package:diacare/provider/auth_provider.dart';
+import 'package:diacare/widgets/account_dialogs.dart';
 import 'package:diacare/widgets/components.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -22,26 +23,6 @@ class _LoginState extends ConsumerState<Login> {
     _usernameController.dispose();
     _passwordController.dispose();
     super.dispose();
-  }
-
-  void _showForgotPasswordDialog() {
-    showDialog<void>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Password Recovery'),
-        content: const Text(
-          'For account security, DiaCare does not store plaintext passwords on this device. '
-          'If you have forgotten your password, please contact your DiaCare clinic administrator '
-          'or care coordinator to reset your account credentials.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(),
-            child: const Text('OK'),
-          ),
-        ],
-      ),
-    );
   }
 
   Future<void> _submitLogin() async {
@@ -231,7 +212,12 @@ class _LoginState extends ConsumerState<Login> {
                           mainAxisAlignment: MainAxisAlignment.end,
                           children: [
                             TextButton(
-                              onPressed: _showForgotPasswordDialog,
+                              onPressed: () => showDialog<void>(
+                                context: context,
+                                builder: (_) => ForgotPasswordDialog(
+                                  email: _usernameController.text.trim(),
+                                ),
+                              ),
                               child: const Text(
                                 'Forgot Password?',
                                 style: TextStyle(

@@ -77,7 +77,13 @@ class ApiService {
     return map;
   }
 
-  Future<bool> _tryRefreshToken() async {
+  Future<bool>? _refreshing;
+
+  /// Refreshes the session once, even when several requests fail at the same time.
+  Future<bool> _tryRefreshToken() =>
+      _refreshing ??= _refreshSession().whenComplete(() => _refreshing = null);
+
+  Future<bool> _refreshSession() async {
     final refreshToken = await TokenStorage.instance.getRefreshToken();
     if (refreshToken == null || refreshToken.isEmpty) return false;
 
@@ -91,21 +97,24 @@ class ApiService {
           .timeout(const Duration(seconds: 10));
 
       if (resp.statusCode == 200) {
-        final data = jsonDecode(resp.body) as Map<String, dynamic>;
-        final access = data['access_token'] as String?;
-        final refresh = data['refresh_token'] as String?;
-        if (access != null && access.isNotEmpty) {
-          await TokenStorage.instance.saveSession(
-            accessToken: access,
-            refreshToken: refresh,
-            cloudUserId: (data['user_id'] as num?)?.toInt(),
-            userUuid: data['user_uuid'] as String?,
-          );
-          return true;
-        }
+        // The user signed out, or into another account, while this was running
+        if (await TokenStorage.instance.getRefreshToken() != refreshToken) return false;
+        return await _saveSession(jsonDecode(resp.body) as Map<String, dynamic>);
       }
     } catch (_) {}
     return false;
+  }
+
+  Future<bool> _saveSession(Map<String, dynamic> data) async {
+    final access = data['access_token'] as String?;
+    if (access == null || access.isEmpty) return false;
+    await TokenStorage.instance.saveSession(
+      accessToken: access,
+      refreshToken: data['refresh_token'] as String?,
+      cloudUserId: (data['user_id'] as num?)?.toInt(),
+      userUuid: data['user_uuid'] as String?,
+    );
+    return true;
   }
 
   Future<http.Response> _sendAuthenticated(
@@ -114,9 +123,11 @@ class ApiService {
     Object? body,
     Duration timeout = const Duration(seconds: 20),
   }) async {
+    String? sentAuthorization;
     Future<http.Response> execute() async {
       final uri = Uri.parse('$baseUrl$path');
       final hdrs = await _buildHeaders(authenticated: true);
+      sentAuthorization = hdrs['Authorization'];
       final encoded = body != null ? jsonEncode(body) : null;
       switch (method) {
         case 'GET':
@@ -132,8 +143,10 @@ class ApiService {
 
     var response = await execute();
     if (response.statusCode == 401) {
-      final refreshed = await _tryRefreshToken();
-      if (refreshed) {
+      // Another request may have refreshed the session while this one was on its way
+      final current = (await _buildHeaders())['Authorization'];
+      final alreadyRefreshed = current != null && current != sentAuthorization;
+      if (alreadyRefreshed || await _tryRefreshToken()) {
         response = await execute();
       }
     }
@@ -196,15 +209,7 @@ class ApiService {
 
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body) as Map<String, dynamic>;
-        final access = data['access_token'] as String?;
-        if (access != null && access.isNotEmpty) {
-          await TokenStorage.instance.saveSession(
-            accessToken: access,
-            refreshToken: data['refresh_token'] as String?,
-            cloudUserId: (data['user_id'] as num?)?.toInt(),
-            userUuid: data['user_uuid'] as String?,
-          );
-        }
+        await _saveSession(data);
         return data;
       }
       throw ApiHttpException(
@@ -214,6 +219,77 @@ class ApiService {
     } on TimeoutException {
       throw Exception('Login request timed out.');
     }
+  }
+
+  /// Ends the session on the server, so its tokens stop working everywhere.
+  Future<void> logout(String refreshToken) async {
+    await _httpClient
+        .post(
+          Uri.parse('$baseUrl/api/v1/auth/logout'),
+          headers: await _buildHeaders(authenticated: false),
+          body: jsonEncode({'refresh_token': refreshToken}),
+        )
+        .timeout(const Duration(seconds: 10));
+  }
+
+  /// Changes the password, which signs out every other device.
+  Future<void> changePassword(String currentPassword, String newPassword) async {
+    final response = await _sendAuthenticated(
+      'POST',
+      '/api/v1/auth/change-password',
+      body: {'current_password': currentPassword, 'new_password': newPassword},
+    );
+    if (response.statusCode != 200) {
+      throw ApiHttpException(
+        response.statusCode,
+        _extractErrorMessage(response, 'Failed to change the password'),
+      );
+    }
+    await _saveSession(jsonDecode(response.body) as Map<String, dynamic>);
+  }
+
+  Future<void> deleteAccount(String password) async {
+    final response = await _sendAuthenticated(
+      'POST',
+      '/api/v1/auth/delete-account',
+      body: {'password': password},
+    );
+    if (response.statusCode != 200) {
+      throw ApiHttpException(
+        response.statusCode,
+        _extractErrorMessage(response, 'Failed to delete the account'),
+      );
+    }
+  }
+
+  Future<String> requestPasswordReset(String username) =>
+      _postPublic('/api/v1/auth/password-reset/request', {'username': username});
+
+  Future<String> confirmPasswordReset({
+    required String username,
+    required String code,
+    required String newPassword,
+  }) =>
+      _postPublic('/api/v1/auth/password-reset/confirm', {
+        'username': username,
+        'code': code,
+        'new_password': newPassword,
+      });
+
+  /// Posts without signing in and returns the server's message.
+  Future<String> _postPublic(String path, Map<String, dynamic> body) async {
+    final response = await _httpClient
+        .post(
+          Uri.parse('$baseUrl$path'),
+          headers: await _buildHeaders(authenticated: false),
+          body: jsonEncode(body),
+        )
+        .timeout(const Duration(seconds: 15));
+    final message = _extractErrorMessage(response, 'Request failed');
+    if (response.statusCode >= 300) {
+      throw ApiHttpException(response.statusCode, message);
+    }
+    return message;
   }
 
   Future<Map<String, dynamic>> getMyProfile() async {

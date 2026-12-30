@@ -2,10 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../models/local_physical_activity.dart';
-import '../../provider/authProvider.dart';
-import '../../provider/exerciseProvider.dart';
+import '../../provider/auth_provider.dart';
+import '../../provider/exercise_provider.dart';
 import '../../widgets/components.dart';
-import '../../widgets/datePicker.dart';
+import '../../widgets/date_picker.dart';
 import 'entry_common.dart';
 
 class PhysicalExerciseEntry extends ConsumerStatefulWidget {

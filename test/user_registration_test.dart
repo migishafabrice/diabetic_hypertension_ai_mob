@@ -1,4 +1,4 @@
-import 'package:diacare/database/localDatabaseService.dart';
+import 'package:diacare/database/local_database_service.dart';
 import 'package:diacare/database/user_dao.dart';
 import 'package:diacare/models/local_user.dart';
 import 'package:flutter_test/flutter_test.dart';

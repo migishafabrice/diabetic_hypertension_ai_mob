@@ -1,9 +1,9 @@
 import 'package:diacare/auth/login.dart';
 import 'package:diacare/auth/register.dart';
-import 'package:diacare/splashScreen.dart';
+import 'package:diacare/splash_screen.dart';
 import 'package:diacare/uis/ai_recommendations.dart';
 import 'package:diacare/uis/dashboard.dart';
-import 'package:diacare/uis/dataEntry.dart';
+import 'package:diacare/uis/data_entry.dart';
 import 'package:diacare/uis/health_analysis.dart';
 import 'package:diacare/uis/report.dart';
 import 'package:flutter/foundation.dart' show kReleaseMode;
@@ -11,8 +11,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'models/local_user.dart';
-import 'provider/authProvider.dart';
-import 'provider/syncProvider.dart';
+import 'provider/auth_provider.dart';
+import 'provider/sync_provider.dart';
 import 'services/api_service.dart';
 import 'services/token_storage.dart';
 

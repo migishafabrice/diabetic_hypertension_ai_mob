@@ -7,7 +7,7 @@ import 'package:diacare/models/local_medication_intake.dart';
 import 'package:diacare/models/local_physical_activity.dart';
 import 'package:diacare/models/local_symptom.dart';
 import 'package:diacare/services/clinical_scoring_service.dart';
-import 'package:diacare/widgets/datePicker.dart';
+import 'package:diacare/widgets/date_picker.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {

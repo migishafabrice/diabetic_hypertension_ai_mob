@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../provider/authProvider.dart';
+import '../../provider/auth_provider.dart';
 import '../../widgets/app_bottom_nav.dart';
 import '../../widgets/components.dart';
 import '../../widgets/profile_icon.dart';

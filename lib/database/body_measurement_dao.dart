@@ -1,6 +1,6 @@
-import 'package:sqflite/sqflite.dart';
+import 'package:sqflite_sqlcipher/sqflite.dart';
 import '../models/local_body_measurement.dart';
-import 'localDatabaseService.dart';
+import 'local_database_service.dart';
 
 class BodyMeasurementDao {
   final LocalDatabaseService _dbService = LocalDatabaseService.instance;

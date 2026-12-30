@@ -4,14 +4,14 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../database/sync_service.dart';
-import 'bloodPressureProvider.dart';
-import 'bloodSugarProvider.dart';
-import 'bodyMeasurementProvider.dart';
-import 'exerciseProvider.dart';
-import 'foodProvider.dart';
-import 'medicationIntakeProvider.dart';
-import 'medicationProvider.dart';
-import 'symptomProvider.dart';
+import 'blood_pressure_provider.dart';
+import 'blood_sugar_provider.dart';
+import 'body_measurement_provider.dart';
+import 'exercise_provider.dart';
+import 'food_provider.dart';
+import 'medication_intake_provider.dart';
+import 'medication_provider.dart';
+import 'symptom_provider.dart';
 
 final syncProvider = StateNotifierProvider<SyncNotifier, SyncState>((ref) {
   return SyncNotifier(ref, SyncService());

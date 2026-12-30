@@ -2,11 +2,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../models/local_body_measurement.dart';
-import '../../provider/authProvider.dart';
-import '../../provider/bodyMeasurementProvider.dart';
+import '../../provider/auth_provider.dart';
+import '../../provider/body_measurement_provider.dart';
 import '../../services/clinical_scoring_service.dart';
 import '../../widgets/components.dart';
-import '../../widgets/datePicker.dart';
+import '../../widgets/date_picker.dart';
 import 'entry_common.dart';
 
 class BodyMeasurementEntry extends ConsumerStatefulWidget {
