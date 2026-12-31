@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'recommendation_categories.dart';
+import 'score_basis.dart';
 
 class AiAnalysisRequest {
   final Map<String, dynamic> patientProfile;
@@ -58,6 +59,7 @@ class AiAnalysisResult {
   final String formattedText;
   final CategorizedHealthInsights categorizedInsights;
   final ConfidenceInfo confidence;
+  final ScoreBasis? basis;
 
   const AiAnalysisResult({
     this.source = AnalysisSource.phone,
@@ -79,6 +81,7 @@ class AiAnalysisResult {
     required this.formattedText,
     this.categorizedInsights = const CategorizedHealthInsights(),
     this.confidence = const ConfidenceInfo(),
+    this.basis,
   });
 
   SelfManagementTips? get selfManagement =>
@@ -174,6 +177,7 @@ class AiAnalysisResult {
       recommendations: recommendations,
       categorizedInsights: categorized,
       confidence: confidence,
+      basis: ScoreBasis.fromJson(json['basis']),
       formattedText:
           (rawFormattedText is String && rawFormattedText.trim().isNotEmpty)
               ? rawFormattedText

@@ -13,6 +13,7 @@ import '../services/ai_exceptions.dart';
 import '../widgets/app_bottom_nav.dart';
 import '../widgets/components.dart';
 import '../widgets/profile_icon.dart';
+import '../widgets/score_basis_panel.dart';
 
 enum RecommendationCategory {
   all,
@@ -1071,6 +1072,10 @@ class _AIRecommendationsScreenState
                   ),
                 ),
               ],
+              if (result.basis != null) ...[
+                const SizedBox(height: 12),
+                ScoreBasisPanel(basis: result.basis!),
+              ],
               if (factors.isNotEmpty) ...[
                 const SizedBox(height: 14),
                 const Text(
@@ -1363,7 +1368,9 @@ class _AIRecommendationsScreenState
           icon,
           color,
           priority: st == 'good' ? 2 : (st == 'notapplicable' ? 3 : 1),
-          statusBadge: st == 'notapplicable' ? 'N/A' : b.status,
+          statusBadge: r.basis?.learningHabit(b.area) != null
+              ? 'Learning'
+              : (st == 'notapplicable' ? 'N/A' : b.status),
         ));
       }
     }

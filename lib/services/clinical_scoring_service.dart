@@ -19,7 +19,9 @@ import '../models/local_physical_activity.dart';
 import '../models/local_symptom.dart';
 import '../models/local_user.dart';
 import '../models/recommendation_categories.dart';
+import '../models/score_basis.dart';
 import '../widgets/components.dart';
+import 'personal_learning.dart';
 
 class GlucosePoint {
   final DateTime date;
@@ -49,6 +51,7 @@ class ClinicalSummary {
   final List<String> attentionPoints;
   final List<String> recommendations;
   final String summaryExplanation;
+  final ScoreBasis basis;
 
   // Normalized metrics
   final int glucoseCount;
@@ -117,6 +120,7 @@ class ClinicalSummary {
     required this.attentionPoints,
     required this.recommendations,
     required this.summaryExplanation,
+    required this.basis,
     required this.glucoseCount,
     required this.avgFastingMgdl,
     required this.avgPostprandialMgdl,
@@ -165,14 +169,18 @@ class ClinicalSummary {
   AiAnalysisResult toLocalAiAnalysisResult() {
     final confLevel = insufficientData
         ? 'Low'
-        : (completeness >= 0.75 && totalLogs >= 7)
+        : basis.isEarly
+            ? 'Low'
+        : (completeness >= 0.75 && totalLogs >= 7 && basis.stage == 'familiar')
             ? 'High'
             : (completeness >= 0.45 && totalLogs >= 3)
                 ? 'Moderate'
                 : 'Low';
     final confReason = insufficientData
         ? 'Insufficient core vital sign logs in the selected date range.'
-        : 'Offline clinical summary based on $totalLogs logs covering ${(completeness * 100).round()}% of indicators.';
+        : basis.isEarly
+            ? basis.note
+            : 'Offline clinical summary based on $totalLogs logs covering ${(completeness * 100).round()}% of indicators.';
 
     final confidence = ConfidenceInfo(
       level: confLevel,
@@ -191,6 +199,7 @@ class ClinicalSummary {
         ratingLabel: 'No Data Yet',
         redFlags: redFlags,
         confidence: confidence,
+        basis: basis,
         contributingFactors: const [],
         recommendations: recommendations,
         formattedText: summaryExplanation,
@@ -326,32 +335,37 @@ class ClinicalSummary {
       ));
     }
 
-    final behaviors = <BehaviorInsight>[];
+    final behaviors = <BehaviorInsight>[
+      for (final habit in basis.learning)
+        BehaviorInsight(area: habit.area, status: 'notApplicable', guidance: habit.guidance),
+    ];
     if (!medicationApplicable) {
       behaviors.add(const BehaviorInsight(
         area: 'medicationAdherence',
         status: 'notApplicable',
         guidance: 'No active prescriptions logged. Managing diabetes through lifestyle; keep monitoring vitals regularly.',
       ));
-    } else {
-      final adh = medicationAdherence ?? 0.0;
+    } else if (medicationAdherence != null) {
+      final adh = medicationAdherence!;
       behaviors.add(BehaviorInsight(
         area: 'medicationAdherence',
         status: adh >= 0.85 ? 'good' : 'needsImprovement',
         guidance:
-            'Medication adherence is ${(adh * 100).round()}% ($dosesTaken/$expectedDoses expected doses). '
+            'Medication adherence is ${(adh * 100).round()}% ($dosesTaken/$expectedDoses expected doses logged). '
             '${adh >= 0.85 ? 'Great consistency!' : 'Use daily reminders to improve consistency.'}',
       ));
     }
 
     final actOk = totalActivityMinutes >= whoTargetMinutes;
-    behaviors.add(BehaviorInsight(
-      area: 'exercise',
-      status: actOk ? 'good' : 'needsImprovement',
-      guidance:
-          'Logged $totalActivityMinutes min vs period target of ${whoTargetMinutes.round()} min (WHO 150 min/week). '
-          '${actOk ? 'Target met!' : 'Build up gradually with brisk walking or cycling.'}',
-    ));
+    if (basis.learningHabit('exercise') == null) {
+      behaviors.add(BehaviorInsight(
+        area: 'exercise',
+        status: actOk ? 'good' : 'needsImprovement',
+        guidance:
+            'Logged $totalActivityMinutes min vs period target of ${whoTargetMinutes.round()} min (WHO 150 min/week). '
+            '${actOk ? 'Target met!' : 'Build up gradually with brisk walking or cycling.'}',
+      ));
+    }
 
     if (dietCompliance != null) {
       behaviors.add(BehaviorInsight(
@@ -407,6 +421,7 @@ class ClinicalSummary {
       ratingLabel: ratingLabel,
       redFlags: redFlags,
       confidence: confidence,
+      basis: basis,
       contributingFactors: uniqueFactors,
       recommendations: recommendations,
       formattedText: summaryExplanation,
@@ -708,35 +723,57 @@ class ClinicalScoringService {
         bmRecent.isNotEmpty ? _round1(bmRecent.first.bmi) : null;
     final bmiCat = bmiCategory(latestBmi);
 
-    // Medication adherence: N/A when zero active prescriptions
+    // Medication adherence: null when there is no active prescription, or too few days
+    // of doses logged to judge it yet
     final activeRx = prescriptions.where((p) => p.active).toList();
     final bool medApplicable = activeRx.isNotEmpty;
-    final int expectedDoses = medApplicable
-        ? activeRx.fold<int>(0, (s, m) => s + math.max(1, m.frequency)) * windowDays
-        : 0;
-    final double? medAdherence = medApplicable
-        ? _round4(math.min(1.0, miWin.length / math.max(1, expectedDoses)))
-        : null;
+    final med = PersonalLearning.medicationAdherence(
+      activeRx,
+      [
+        for (final r in medicationIntakes)
+          (medicationId: r.medicationId, date: _parseDateOnly(r.intakeDate)),
+      ],
+      effStart,
+      effEnd,
+    );
+    final double? medAdherence = med.adherence;
+    final int expectedDoses = med.expected;
+    final int dosesTaken = medAdherence == null ? miWin.length : med.taken;
 
-    // Physical activity scaled to WHO 150 min/week
+    // Physical activity scaled to WHO 150 min/week, over the days the user has been logging it
+    final activityDays = PersonalLearning.habitDays(
+      activities.map((r) => _parseDateOnly(r.exerciseDate)),
+      effStart,
+      effEnd,
+    );
+    final activityReady = activityDays.logged >= PersonalLearning.habitMinDays &&
+        activityDays.tracked > 0;
     final totalActMins = paWin.fold<int>(0, (s, r) => s + r.durationMinutes);
     final totalCalsBurned =
         paWin.fold<int>(0, (s, r) => s + (r.caloriesBurned ?? 0));
-    final whoTarget = _round1(150.0 * (windowDays / 7.0));
+    final whoTarget = _round1(
+      150.0 * ((activityReady ? activityDays.tracked : windowDays) / 7.0),
+    );
     final double? exerciseCompliance =
-        (paWin.isNotEmpty || (bsWin.length + bpWin.length + fiWin.length) >= 3)
+        activityReady &&
+                (paWin.isNotEmpty || (bsWin.length + bpWin.length + fiWin.length) >= 3)
             ? _round4(math.min(1.0, totalActMins / math.max(1.0, whoTarget)))
             : null;
 
     // Diet compliance: 50% logging consistency + 50% portion balance
     final portionCounts = <String, int>{'Light': 0, 'Moderate': 0, 'Heavy': 0};
+    final dietDays = PersonalLearning.habitDays(
+      foodIntakes.map((r) => _parseDateOnly(r.intakeDate)),
+      effStart,
+      effEnd,
+    );
     double dietLoggingRate = 0.0;
     double? dietCompliance;
     final totalCalsIntake = fiWin.fold<int>(0, (s, r) => s + (r.calories ?? 0));
     if (fiWin.isNotEmpty) {
       final distinctDays =
           fiWin.map((r) => r.intakeDate.trim()).where((s) => s.isNotEmpty).toSet();
-      dietLoggingRate = _round4(math.min(1.0, distinctDays.length / math.max(1, windowDays)));
+      dietLoggingRate = _round4(math.min(1.0, distinctDays.length / math.max(1, dietDays.tracked)));
       final scores = <double>[];
       for (final r in fiWin) {
         final rawP = (r.portionSize ?? '').trim().toLowerCase();
@@ -749,7 +786,9 @@ class ClinicalScoringService {
         }
       }
       final portionBal = scores.fold<double>(0.0, (a, b) => a + b) / scores.length;
-      dietCompliance = _round4(0.50 * dietLoggingRate + 0.50 * portionBal);
+      if (dietDays.logged >= PersonalLearning.habitMinDays) {
+        dietCompliance = _round4(0.50 * dietLoggingRate + 0.50 * portionBal);
+      }
     }
 
     // Symptom severity burden [0.0 - 10.0]
@@ -910,7 +949,7 @@ class ClinicalScoringService {
         recs.add('Aim for at least 150 minutes/week of moderate aerobic activity (e.g., 30 min brisk walks 5 days/week).');
       }
     } else {
-      dataGaps.add('No physical activity logs in period');
+      dataGaps.add('Not enough physical activity logs yet');
     }
 
     if (dietCompliance != null) {
@@ -922,7 +961,7 @@ class ClinicalScoringService {
         recs.add('Log meals daily and favor Light or Moderate portions rich in non-starchy vegetables.');
       }
     } else {
-      dataGaps.add('No meal logs in period');
+      dataGaps.add('Not enough meal logs yet');
     }
 
     if (latestBmi != null) {
@@ -1002,6 +1041,47 @@ class ClinicalScoringService {
       (subRisks.length / clinicalWeights.length).toStringAsFixed(2),
     );
 
+    // What the score rests on, and how this period compares with the user's own past
+    List<(DateTime, double)> glucoseHistory({required bool fasting}) => [
+          for (final r in bloodSugars)
+            if (!isHbA1cRecord(r.typeMeasurement, r.unit) &&
+                isFastingReading(r.typeMeasurement, r.mealRelation) == fasting)
+              if (_parseDateOnly(r.dateTakenOn) case final date?)
+                (date, normalizeGlucoseMgdl(r.level, r.unit)),
+        ];
+    final basis = PersonalLearning.buildBasis(
+      recordDates: [
+        for (final r in bloodSugars) _parseDateOnly(r.dateTakenOn),
+        for (final r in bloodPressures) _parseDateOnly(r.dateTakenOn),
+        for (final r in foodIntakes) _parseDateOnly(r.intakeDate),
+        for (final r in activities) _parseDateOnly(r.exerciseDate),
+        for (final r in medicationIntakes) _parseDateOnly(r.intakeDate),
+        for (final r in bodyMeasurements) _parseDateOnly(r.measurementDate),
+        for (final r in symptoms) _parseDateOnly(r.recordedDate),
+      ],
+      end: effEnd,
+      counted: subRisks.keys,
+      habitDaysLogged: {
+        if (medApplicable) 'medicationAdherence': med.daysLogged,
+        'diet': dietDays.logged,
+        'exercise': activityDays.logged,
+      },
+      // An encouraging trend must never sit next to a safety alert
+      trends: redFlags.isNotEmpty
+          ? const []
+          : PersonalLearning.trends(
+              fasting: glucoseHistory(fasting: true),
+              otherGlucose: glucoseHistory(fasting: false),
+              systolic: [
+                for (final r in bloodPressures)
+                  if (_parseDateOnly(r.dateTakenOn) case final date?)
+                    (date, r.systolic.toDouble()),
+              ],
+              start: effStart,
+              end: effEnd,
+            ),
+    );
+
     if (!hasCoreVital) {
       return ClinicalSummary(
         startDate: effStart,
@@ -1025,6 +1105,7 @@ class ClinicalScoringService {
         ],
         summaryExplanation:
             'No core vital signs (blood glucose, HbA1c, or blood pressure) were logged in this period. Add a reading to calculate your Control Score and CDRI risk.',
+        basis: basis,
         glucoseCount: allGlucoseVals.length,
         avgFastingMgdl: avgFasting,
         avgPostprandialMgdl: avgPost,
@@ -1052,7 +1133,7 @@ class ClinicalScoringService {
         portionBreakdown: portionCounts,
         medicationApplicable: medApplicable,
         activePrescriptionCount: activeRx.length,
-        dosesTaken: miWin.length,
+        dosesTaken: dosesTaken,
         expectedDoses: expectedDoses,
         medicationAdherence: medAdherence,
         bmiCount: bmWin.length,
@@ -1089,7 +1170,9 @@ class ClinicalScoringService {
     }
     controlScore = controlScore.clamp(0, 100);
     final riskLevel = redFlags.isNotEmpty ? 'High' : cdriCategory(cdriRounded);
-    final ratingLabel = controlRatingLabel(controlScore);
+    final ratingLabel = basis.isEarly && redFlags.isEmpty
+        ? PersonalLearning.earlyRatingLabel(controlScore)
+        : controlRatingLabel(controlScore);
 
     if (recs.isEmpty) {
       recs.add('Your indicators are well controlled — keep maintaining regular glucose checks, balanced meals, and weekly activity.');
@@ -1121,6 +1204,7 @@ class ClinicalScoringService {
       attentionPoints: attentions,
       recommendations: recs.toSet().toList(),
       summaryExplanation: summaryBuffer.toString(),
+      basis: basis,
       glucoseCount: allGlucoseVals.length,
       avgFastingMgdl: avgFasting,
       avgPostprandialMgdl: avgPost,
@@ -1148,7 +1232,7 @@ class ClinicalScoringService {
       portionBreakdown: portionCounts,
       medicationApplicable: medApplicable,
       activePrescriptionCount: activeRx.length,
-      dosesTaken: miWin.length,
+      dosesTaken: dosesTaken,
       expectedDoses: expectedDoses,
       medicationAdherence: medAdherence,
       bmiCount: bmWin.length,

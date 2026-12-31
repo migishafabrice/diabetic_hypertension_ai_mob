@@ -131,11 +131,12 @@ void main() {
     expect(s7.medicationApplicable, isFalse);
     expect(s7.medicationAdherence, isNull);
     expect(s7.latestPulse, 68);
-    expect(s7.whoTargetMinutes, 150.0);
+    // Activity logged for 6 days so far: 150 min/week over 6 days
+    expect(s7.whoTargetMinutes, 128.6);
     // Today bucket includes glucose + bp + food + activity + bmi + symptom = 6
     expect(s7.dailyCounts7d.last, 6.0);
 
-    // 30-day window scales WHO exercise target (~642.9 min)
+    // A longer period does not add days from before the user started logging activity
     final s30 = ClinicalScoringService.computeSummary(
       bloodSugars: sugars,
       bloodPressures: bps,
@@ -148,8 +149,8 @@ void main() {
       startDate: today.subtract(const Duration(days: 29)),
       endDate: today,
     );
-    expect(s30.whoTargetMinutes, greaterThan(600.0));
-    expect(s30.exerciseCompliance!, lessThan(0.35));
+    expect(s30.whoTargetMinutes, 128.6);
+    expect(s30.exerciseCompliance, 1.0);
   });
 
   test('Single severe hypoglycemia excursion cannot be averaged away', () {
@@ -213,7 +214,7 @@ void main() {
         active: true,
       ),
     ];
-    // 7 doses taken out of 14 expected in 7 days = 50%
+    // One of two daily doses for 7 days. Today's second dose is not missed yet: 7 of 13
     final intakes = List.generate(
       7,
       (i) => LocalMedicationIntake(
@@ -256,8 +257,8 @@ void main() {
     );
 
     expect(s.medicationApplicable, isTrue);
-    expect(s.expectedDoses, 14);
-    expect(s.medicationAdherence, closeTo(0.5, 0.01));
+    expect(s.expectedDoses, 13);
+    expect(s.medicationAdherence, closeTo(0.538, 0.001));
     expect(s.bmiCategory, 'Underweight');
     expect(s.riskLevel, 'High');
     expect(s.controlScore, lessThanOrEqualTo(30));

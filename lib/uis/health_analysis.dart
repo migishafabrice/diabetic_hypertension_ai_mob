@@ -6,6 +6,7 @@ import '../services/clinical_scoring_service.dart';
 import '../widgets/app_bottom_nav.dart';
 import '../widgets/components.dart';
 import '../widgets/profile_icon.dart';
+import '../widgets/score_basis_panel.dart';
 
 class HealthAnalysis extends ConsumerStatefulWidget {
   const HealthAnalysis({super.key});
@@ -190,6 +191,10 @@ class _HealthAnalysisState extends ConsumerState<HealthAnalysis> {
                             ),
                           ),
                           const SizedBox(height: 16),
+                          if (!noData) ...[
+                            ScoreBasisPanel(basis: s.basis),
+                            const SizedBox(height: 16),
+                          ],
                           // Unified Clinical Interpretation Card
                           Card(
                             elevation: 2,

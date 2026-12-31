@@ -414,7 +414,9 @@ class _BuildReportState extends ConsumerState<BuildReport> {
                           count: '${s?.dosesTaken ?? 0} doses',
                           metricAvg: !(s?.medicationApplicable ?? false)
                               ? 'N/A'
-                              : '${((s!.medicationAdherence ?? 0) * 100).round()}%',
+                              : s!.medicationAdherence == null
+                                  ? '--'
+                                  : '${(s.medicationAdherence! * 100).round()}%',
                           status: !(s?.medicationApplicable ?? false)
                               ? 'No active Rx'
                               : '${s!.activePrescriptionCount} active Rx',
@@ -514,18 +516,24 @@ class _BuildReportState extends ConsumerState<BuildReport> {
                           const SizedBox(height: 10),
                           _buildDetailRow(
                             'Exercise (WHO Scaled)',
-                            '$actMins / ${whoTarget.round()} min',
-                            actOnTarget ? Colors.green : Colors.orange,
+                            s?.exerciseCompliance == null
+                                ? '$actMins min logged. Too few days to judge yet'
+                                : '$actMins / ${whoTarget.round()} min',
+                            s?.exerciseCompliance == null
+                                ? Colors.blueGrey
+                                : (actOnTarget ? Colors.green : Colors.orange),
                           ),
                           const SizedBox(height: 10),
                           _buildDetailRow(
                             'Medication Adherence',
                             !(s?.medicationApplicable ?? false)
                                 ? 'Not Applicable (No active Rx)'
-                                : '${s!.dosesTaken}/${s.expectedDoses} doses (${((s.medicationAdherence ?? 0) * 100).round()}%)',
-                            !(s?.medicationApplicable ?? false)
+                                : s!.medicationAdherence == null
+                                    ? '${s.dosesTaken} dose${s.dosesTaken == 1 ? '' : 's'} logged. Too few days to judge yet'
+                                    : '${s.dosesTaken}/${s.expectedDoses} doses (${(s.medicationAdherence! * 100).round()}%)',
+                            s?.medicationAdherence == null
                                 ? Colors.blueGrey
-                                : ((s!.medicationAdherence ?? 0) >= 0.85
+                                : (s!.medicationAdherence! >= 0.85
                                     ? Colors.green
                                     : Colors.orange),
                           ),

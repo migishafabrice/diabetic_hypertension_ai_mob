@@ -10,6 +10,7 @@ import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:diacare/widgets/score_basis_panel.dart';
 
 class Dashboard extends ConsumerStatefulWidget {
   final Map<String, dynamic> userData;
@@ -599,6 +600,10 @@ class _DashboardState extends ConsumerState<Dashboard> {
               height: 1.35,
             ),
           ),
+          if (!noData) ...[
+            const SizedBox(height: 10),
+            ScoreBasisPanel(basis: s.basis),
+          ],
           const SizedBox(height: 8),
           Row(
             children: [
@@ -791,6 +796,14 @@ class _DashboardState extends ConsumerState<Dashboard> {
     );
   }
 
+  /// Shown for a habit in place of a rating while it has too few days of records.
+  String _learningLabel(String area) {
+    final habit = _summary?.basis.learningHabit(area);
+    return habit == null || habit.daysLogged == 0
+        ? 'No logs yet'
+        : 'Learning (${habit.daysLogged}/${habit.daysNeeded} days)';
+  }
+
   Widget _buildMetricsGrid() {
     final s = _summary;
     final medApplicable = s?.medicationApplicable ?? false;
@@ -801,14 +814,16 @@ class _DashboardState extends ConsumerState<Dashboard> {
     final medUnit = medApplicable ? '%' : '';
     final medStatus = !medApplicable
         ? 'No Active Rx'
-        : medRate! >= 0.85
+        : medRate == null
+        ? _learningLabel('medicationAdherence')
+        : medRate >= 0.85
         ? 'Good (>=85%)'
         : medRate >= 0.60
         ? 'Needs work'
         : 'Low';
-    final medColor = !medApplicable
+    final medColor = !medApplicable || medRate == null
         ? Colors.blueGrey
-        : medRate! >= 0.85
+        : medRate >= 0.85
         ? Colors.green
         : medRate >= 0.60
         ? Colors.orange
@@ -817,7 +832,7 @@ class _DashboardState extends ConsumerState<Dashboard> {
     final dietComp = s?.dietCompliance;
     final dietValue = dietComp == null ? '--' : '${(dietComp * 100).round()}';
     final dietStatus = dietComp == null
-        ? 'No logs'
+        ? _learningLabel('diet')
         : dietComp >= 0.75
         ? 'Balanced'
         : dietComp >= 0.50
@@ -834,18 +849,20 @@ class _DashboardState extends ConsumerState<Dashboard> {
     final actMins = s?.totalActivityMinutes ?? 0;
     final hasAct = (s?.activityCount ?? 0) > 0;
     final actValue = hasAct ? '$actMins' : '--';
-    final actStatus = !hasAct
-        ? 'No log'
-        : actMins >= 150
+    final actComp = s?.exerciseCompliance;
+    final actTarget = '${s?.whoTargetMinutes.round() ?? 150}m';
+    final actStatus = actComp == null
+        ? _learningLabel('exercise')
+        : actComp >= 1
         ? 'WHO Target Met'
-        : actMins >= 60
-        ? 'Moderate (150m)'
-        : 'Low (Target 150m)';
-    final actColor = !hasAct
+        : actComp >= 0.4
+        ? 'Moderate ($actTarget)'
+        : 'Low (Target $actTarget)';
+    final actColor = actComp == null
         ? Colors.grey
-        : actMins >= 150
+        : actComp >= 1
         ? Colors.green
-        : actMins >= 60
+        : actComp >= 0.4
         ? Colors.orange
         : Colors.red;
 
@@ -1087,7 +1104,9 @@ class _DashboardState extends ConsumerState<Dashboard> {
         'Medication Adherence',
         !(s?.medicationApplicable ?? false)
             ? 'N/A (No Rx)'
-            : '${((s!.medicationAdherence ?? 0) * 100).round()}%',
+            : s!.medicationAdherence == null
+            ? (s.dosesTaken == 0 ? 'No logs yet' : 'Learning')
+            : '${(s.medicationAdherence! * 100).round()}%',
         (s?.medicationApplicable ?? false)
             ? colorForPercent(medPct)
             : Colors.blueGrey,
@@ -1097,7 +1116,7 @@ class _DashboardState extends ConsumerState<Dashboard> {
         Icons.apple,
         'Diet Compliance',
         s?.dietCompliance == null
-            ? 'No logs'
+            ? ((s?.foodCount ?? 0) == 0 ? 'No logs yet' : 'Learning')
             : '${(s!.dietCompliance! * 100).round()}%',
         colorForPercent(dietPct),
         dietPct ?? 0.0,
